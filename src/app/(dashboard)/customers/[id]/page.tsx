@@ -773,6 +773,7 @@ export default function CustomerDetailPage() {
             icon={<ICard className="w-4 h-4" />}
             label="יתרה לתשלום"
             value={formatCurrency(pendingBalance)}
+            hint="כולל מע״מ"
             tone={pendingBalance > 0 ? 'warning' : 'success'}
           />
         </div>
