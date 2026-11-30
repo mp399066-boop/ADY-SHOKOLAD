@@ -255,14 +255,14 @@ export default function NewOrderPage() {
       : Promise.resolve(null);
 
     // Fetch the linked customer directly so it's guaranteed available even if it
-    // falls outside the first page of the customer list (limit=200). Skipped when
+    // is missing from the customer list for any reason. Skipped when
     // loading a draft — the draft owns its customer.
     const linkedCustomerFetch = (customerIdParam && !draftIdParam)
       ? fetch(`/api/customers/${customerIdParam}`).then(r => r.json()).catch(() => null)
       : Promise.resolve(null);
 
     Promise.all([
-      fetch('/api/customers?limit=200').then(r => r.json()),
+      fetch('/api/customers?all=1').then(r => r.json()),
       fetch('/api/products?active=true').then(r => r.json()),
       fetch('/api/petit-four-types').then(r => r.json()),
       fetch('/api/packages').then(r => r.json()),

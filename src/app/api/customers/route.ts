@@ -6,6 +6,7 @@ import { requireManagementUser, unauthorizedResponse } from '@/lib/auth/requireA
 import { logActivity, userActor } from '@/lib/activity-log';
 import { dbErrorResponse } from '@/lib/api-error';
 import { orFilterTerm } from '@/lib/utils';
+import { fetchAllPages } from '@/lib/supabase/fetch-all';
 
 export async function GET(req: NextRequest) {
   const auth = await requireManagementUser();
@@ -18,6 +19,21 @@ export async function GET(req: NextRequest) {
   const page = parseInt(searchParams.get('page') || '1');
   const limit = parseInt(searchParams.get('limit') || '50');
   const offset = (page - 1) * limit;
+
+  // all=1 — the full customer list (order form picker). A page limit here
+  // hid every customer older than the newest N, so the picker said
+  // "לא נמצאו לקוחות" for real customers. Read page by page past the
+  // 1,000-row cap; the order ends with id so pages never repeat/skip.
+  if (searchParams.get('all') === '1') {
+    const { data, error } = await fetchAllPages((from, to) => supabase
+      .from('לקוחות')
+      .select('*')
+      .order('תאריך_יצירה', { ascending: false })
+      .order('id', { ascending: true })
+      .range(from, to));
+    if (error) return dbErrorResponse(error, 'customers');
+    return NextResponse.json({ data, count: data.length });
+  }
 
   // Hebrew text under the default UTF-8 ordering sorts by code point, which
   // matches the א-ת alphabet (U+05D0..U+05EA) — no special collation needed.
