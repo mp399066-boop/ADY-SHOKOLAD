@@ -610,6 +610,17 @@ function OrdersContent() {
   const [bulkPaymentValue, setBulkPaymentValue] = useState('');
   const [bulkUpdating, setBulkUpdating] = useState(false);
 
+  // Bulk tax-invoice issuance — one tax invoice per order, issued in sequence
+  // through the same create-document route the order page uses.
+  type InvoiceCandidate = { id: string; number: string; customer: string; total: number };
+  type InvoiceSkip = { id: string; number: string; customer: string; reason: string };
+  const [invoicePlan, setInvoicePlan] = useState<{ eligible: InvoiceCandidate[]; skipped: InvoiceSkip[] } | null>(null);
+  const [invoiceChecking, setInvoiceChecking] = useState(false);
+  const [invoiceProgress, setInvoiceProgress] = useState<{ done: number; total: number } | null>(null);
+  const [invoiceFailures, setInvoiceFailures] = useState<{ number: string; error: string }[]>([]);
+  const [invoiceIssued, setInvoiceIssued] = useState(0);
+  const [invoiceFinished, setInvoiceFinished] = useState(false);
+
   // Inline item expansion — fetches the full order from /api/orders/[id] so
   // all 5 sections (customer, delivery, order details, items, payment) always
   // have complete data rather than relying on the partial list-state row.
@@ -760,6 +771,70 @@ function OrdersContent() {
       setShowPaymentModal(false);
     } catch { toast.error('שגיאה בעדכון'); }
     finally { setBulkUpdating(false); }
+  };
+
+  const openBulkInvoice = async () => {
+    setInvoiceChecking(true);
+    try {
+      const res = await fetch('/api/orders/bulk', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'invoice_check', ids: Array.from(selected) }),
+      });
+      const json = await res.json();
+      if (!res.ok) { toast.error(json.error || 'שגיאה בבדיקת ההזמנות'); return; }
+      setInvoiceFailures([]);
+      setInvoiceIssued(0);
+      setInvoiceFinished(false);
+      setInvoiceProgress(null);
+      setInvoicePlan({ eligible: json.eligible ?? [], skipped: json.skipped ?? [] });
+    } catch { toast.error('שגיאה בבדיקת ההזמנות'); }
+    finally { setInvoiceChecking(false); }
+  };
+
+  const closeBulkInvoice = () => {
+    if (invoiceProgress && !invoiceFinished) return; // don't close mid-run
+    if (invoiceFinished && invoiceIssued > 0) clearSelected();
+    setInvoicePlan(null);
+    setInvoiceProgress(null);
+  };
+
+  const runBulkInvoice = async () => {
+    if (!invoicePlan || invoicePlan.eligible.length === 0) return;
+    const list = invoicePlan.eligible;
+    const failures: { number: string; error: string }[] = [];
+    let issued = 0;
+    setInvoiceProgress({ done: 0, total: list.length });
+    // One at a time — Morning numbers documents sequentially and the service
+    // can be paused mid-run from the control center; a 503 stops the loop.
+    for (let i = 0; i < list.length; i++) {
+      const o = list[i];
+      try {
+        const res = await fetch(`/api/orders/${o.id}/create-document`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ documentType: 'tax_invoice' }),
+        });
+        const json = await res.json().catch(() => ({}));
+        if (res.ok) issued++;
+        else {
+          failures.push({ number: o.number, error: json.error || `שגיאה (${res.status})` });
+          if (res.status === 503) {
+            for (const rest of list.slice(i + 1)) failures.push({ number: rest.number, error: 'לא הופקה — השירות כבוי' });
+            setInvoiceProgress({ done: list.length, total: list.length });
+            break;
+          }
+        }
+      } catch {
+        failures.push({ number: o.number, error: 'שגיאת רשת' });
+      }
+      setInvoiceProgress({ done: i + 1, total: list.length });
+    }
+    setInvoiceIssued(issued);
+    setInvoiceFailures(failures);
+    setInvoiceFinished(true);
+    if (issued > 0) toast.success(`הופקו ${issued} חשבוניות מס`);
+    if (failures.length > 0) toast.error(`${failures.length} חשבוניות לא הופקו`);
   };
 
   const applyInlineUpdate = async (
@@ -1216,6 +1291,10 @@ function OrdersContent() {
             onClick: () => { setBulkPaymentValue(''); setShowPaymentModal(true); },
           },
           {
+            label: invoiceChecking ? 'בודקת...' : 'הפקת חשבוניות מס',
+            onClick: () => { if (!invoiceChecking) void openBulkInvoice(); },
+          },
+          {
             label: 'מחיקה',
             variant: 'danger',
             icon: <IconTrash className="w-3.5 h-3.5" />,
@@ -1266,6 +1345,115 @@ function OrdersContent() {
               >
                 {bulkUpdating ? '...' : 'עדכן'}
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Bulk tax-invoice modal */}
+      {invoicePlan && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          style={{ backgroundColor: 'rgba(20,12,4,0.22)', backdropFilter: 'blur(2px)' }}
+          onClick={closeBulkInvoice}
+        >
+          <div
+            className="bg-white rounded-2xl w-full max-w-md p-6 max-h-[85vh] flex flex-col"
+            style={{ border: '1px solid #E8DED2', boxShadow: '0 8px 32px rgba(58,42,26,0.10)' }}
+            onClick={e => e.stopPropagation()}
+          >
+            <h2 className="text-sm font-semibold mb-1" style={{ color: '#3A2A1A' }}>
+              הפקת חשבוניות מס במרוכז
+            </h2>
+            <p className="text-xs mb-4" style={{ color: '#8A7664' }}>
+              לכל הזמנה תופק חשבונית מס נפרדת ב-Morning, על שם הלקוח ולפי הסכום שבהזמנה.
+            </p>
+
+            <div className="overflow-y-auto flex-1 space-y-4 text-sm">
+              {invoicePlan.eligible.length > 0 && (
+                <div>
+                  <div className="text-xs font-semibold mb-1.5" style={{ color: '#3A2A1A' }}>
+                    יופקו {invoicePlan.eligible.length} חשבוניות מס
+                  </div>
+                  <ul className="space-y-1">
+                    {invoicePlan.eligible.map(o => (
+                      <li key={o.id} className="text-xs" style={{ color: '#2B1A10' }}>
+                        {o.number || '—'} · {o.customer || 'ללא שם'}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {invoicePlan.skipped.length > 0 && (
+                <div>
+                  <div className="text-xs font-semibold mb-1.5" style={{ color: '#8A7664' }}>
+                    ידולגו {invoicePlan.skipped.length} הזמנות
+                  </div>
+                  <ul className="space-y-1">
+                    {invoicePlan.skipped.map(o => (
+                      <li key={o.id} className="flex justify-between gap-3 text-xs" style={{ color: '#8A7664' }}>
+                        <span>{o.number || '—'} · {o.customer || 'ללא שם'}</span>
+                        <span>{o.reason}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {invoicePlan.eligible.length === 0 && (
+                <p className="text-xs" style={{ color: '#8A7664' }}>אין בבחירה הזמנות שאפשר להפיק להן חשבונית מס.</p>
+              )}
+              {invoiceFinished && invoiceFailures.length > 0 && (
+                <div className="rounded-xl p-3" style={{ backgroundColor: '#FDF0EE', color: '#9B2C2C' }}>
+                  <div className="text-xs font-semibold mb-1">לא הופקו:</div>
+                  <ul className="space-y-0.5">
+                    {invoiceFailures.map((f, i) => (
+                      <li key={i} className="text-xs">{f.number || '—'} — {f.error}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </div>
+
+            {invoiceProgress && !invoiceFinished && (
+              <p className="text-xs mt-4" style={{ color: '#6B4A2D' }}>
+                מפיקה {invoiceProgress.done} מתוך {invoiceProgress.total}...
+              </p>
+            )}
+            {invoiceFinished && (
+              <p className="text-xs mt-4 font-semibold" style={{ color: '#3A2A1A' }}>
+                הופקו {invoiceIssued} מתוך {invoicePlan.eligible.length} חשבוניות מס.
+              </p>
+            )}
+
+            <div className="flex gap-3 justify-end mt-5">
+              {!invoiceFinished ? (
+                <>
+                  <button
+                    onClick={closeBulkInvoice}
+                    disabled={!!invoiceProgress}
+                    className="px-4 py-2 text-sm rounded-xl border disabled:opacity-40"
+                    style={{ borderColor: '#D8CCBA', color: '#6B4A2D' }}
+                  >
+                    ביטול
+                  </button>
+                  <button
+                    onClick={runBulkInvoice}
+                    disabled={invoicePlan.eligible.length === 0 || !!invoiceProgress}
+                    className="px-4 py-2 text-sm rounded-xl text-white disabled:opacity-40"
+                    style={{ backgroundColor: '#8B5E34' }}
+                  >
+                    {invoiceProgress ? 'מפיקה...' : `הפק ${invoicePlan.eligible.length} חשבוניות`}
+                  </button>
+                </>
+              ) : (
+                <button
+                  onClick={closeBulkInvoice}
+                  className="px-4 py-2 text-sm rounded-xl text-white"
+                  style={{ backgroundColor: '#8B5E34' }}
+                >
+                  סגירה
+                </button>
+              )}
             </div>
           </div>
         </div>

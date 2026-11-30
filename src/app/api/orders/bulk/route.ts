@@ -113,6 +113,57 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ succeeded: ids.length, failed: 0 });
     }
 
+    // Pre-check for bulk "tax invoice" issuance. Read-only: it only sorts the
+    // selected orders into those that can get a tax invoice and those that
+    // must be skipped. The documents themselves are issued one by one through
+    // POST /api/orders/[id]/create-document — the same path as the order page.
+    if (action === 'invoice_check') {
+      const { data: rows, error: ordErr } = await supabase
+        .from('הזמנות')
+        .select('id, מספר_הזמנה, סטטוס_הזמנה, סך_הכל_לתשלום, לקוחות(שם_פרטי, שם_משפחה)')
+        .in('id', ids);
+      if (ordErr) {
+        console.warn('[bulk-orders] invoice_check orders failed:', ordErr.code);
+        return NextResponse.json({ error: 'שגיאה בבדיקת ההזמנות' }, { status: 500 });
+      }
+      const { data: docs, error: docErr } = await supabase
+        .from('חשבוניות')
+        .select('הזמנה_id, סוג_מסמך')
+        .in('הזמנה_id', ids);
+      if (docErr) {
+        console.warn('[bulk-orders] invoice_check documents failed:', docErr.code);
+        return NextResponse.json({ error: 'שגיאה בבדיקת החשבוניות' }, { status: 500 });
+      }
+      // Any document other than a plain receipt already counts as a tax
+      // document for the order (tax_invoice, invoice_receipt, legacy or
+      // manual rows) — issuing another one would duplicate it.
+      const hasTaxDoc = new Set(
+        ((docs ?? []) as { הזמנה_id: string; סוג_מסמך: string | null }[])
+          .filter(d => d.סוג_מסמך !== 'receipt')
+          .map(d => d.הזמנה_id),
+      );
+      type Row = {
+        id: string; מספר_הזמנה: string | null; סטטוס_הזמנה: string | null; סך_הכל_לתשלום: number | null;
+        לקוחות: { שם_פרטי: string | null; שם_משפחה: string | null } | null;
+      };
+      const eligible: { id: string; number: string; customer: string; total: number }[] = [];
+      const skipped: { id: string; number: string; customer: string; reason: string }[] = [];
+      for (const r of (rows ?? []) as unknown as Row[]) {
+        const number = String(r.מספר_הזמנה ?? '').trim();
+        const customer = [r.לקוחות?.שם_פרטי, r.לקוחות?.שם_משפחה].filter(Boolean).join(' ').trim();
+        const total = Number(r.סך_הכל_לתשלום) || 0;
+        let reason = '';
+        if (hasTaxDoc.has(r.id)) reason = 'כבר הופקה חשבונית';
+        else if (r.סטטוס_הזמנה === 'טיוטה') reason = 'טיוטה';
+        else if (r.סטטוס_הזמנה === 'בוטלה') reason = 'הזמנה בוטלה';
+        else if (total <= 0) reason = 'אין סכום לתשלום';
+        if (reason) skipped.push({ id: r.id, number, customer, reason });
+        else eligible.push({ id: r.id, number, customer, total });
+      }
+      console.log(`[bulk-orders] invoice_check — eligible: ${eligible.length}, skipped: ${skipped.length}`);
+      return NextResponse.json({ eligible, skipped });
+    }
+
     return NextResponse.json({ error: 'פעולה לא נתמכת' }, { status: 400 });
   } catch (err) {
     console.error('[bulk-orders] error:', err);
