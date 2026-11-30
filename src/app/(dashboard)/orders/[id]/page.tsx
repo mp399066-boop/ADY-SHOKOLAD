@@ -108,6 +108,7 @@ export default function OrderDetailPage() {
     invoiceNotes?: string,
     receiptName?: string,
     clientTaxId?: string,
+    generalItem?: string,
   ): Promise<boolean> => {
     if (!order) return false;
     setIssuingDocType(documentType);
@@ -133,6 +134,8 @@ export default function OrderDetailPage() {
           // which means "print no ת.ז / ח.פ". Only a caller that omits the
           // key entirely falls back to the customer card server-side.
           ...(clientTaxId !== undefined ? { clientTaxId: clientTaxId.trim() } : {}),
+          // "חשבונית ללא פירוט" — one general line instead of the item list.
+          ...(generalItem?.trim() ? { generalItem: generalItem.trim() } : {}),
         }),
       });
       const json = await res.json().catch(() => ({}));
@@ -3193,8 +3196,8 @@ export default function OrderDetailPage() {
           documentType={previewDocType}
           loading={issuingDoc}
           onClose={() => setPreviewDocType(null)}
-          onIssue={async (paymentMethod, force, invoiceNotes, receiptName, clientTaxId) => {
-            const ok = await issueDocument(previewDocType, paymentMethod, force, invoiceNotes, receiptName, clientTaxId);
+          onIssue={async (paymentMethod, force, invoiceNotes, receiptName, clientTaxId, generalItem) => {
+            const ok = await issueDocument(previewDocType, paymentMethod, force, invoiceNotes, receiptName, clientTaxId, generalItem);
             if (ok) setPreviewDocType(null);
           }}
         />

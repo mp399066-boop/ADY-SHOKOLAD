@@ -255,6 +255,14 @@ serve(async (req: Request) => {
       typeof payload.receipt_name === 'string' && payload.receipt_name.trim()
         ? payload.receipt_name.trim().slice(0, 200)
         : null;
+    // Optional "חשבונית ללא פירוט" — when set, the document carries ONE
+    // general income line with this description for the full order total
+    // instead of the itemized list. Additive: absent/blank = itemized, exactly
+    // as before.
+    const generalItem: string | null =
+      typeof payload.general_item === 'string' && payload.general_item.trim()
+        ? payload.general_item.trim().slice(0, 200)
+        : null;
     // Optional client tax id (ת.ז / ח.פ) typed in the issuance modal. Unlike
     // every other optional field here, PRESENCE OF THE KEY is what matters:
     // the modal always sends it (pre-filled from the customer card), so an
@@ -279,6 +287,7 @@ serve(async (req: Request) => {
     console.log('[PAYMENT EF] received payment_method_source:', JSON.stringify(paymentMethodSource));
     console.log('[PAYMENT EF] force:', force);
     console.log('[PAYMENT EF] received receipt_name:', JSON.stringify(receiptName));
+    console.log('[PAYMENT EF] general_item (no-details document):', !!generalItem);
     console.log('[PAYMENT EF] client_tax_id provided:', clientTaxIdProvided, '| value set:', !!clientTaxId);
     console.log('[PAYMENT EF] vat_exempt provided:', vatExemptProvided, '| value:', vatExemptOverride);
 
@@ -527,10 +536,27 @@ serve(async (req: Request) => {
       });
     }
 
-    // Discount + credit: skipped entirely in single_* debug modes because
-    // the synthetic single line already encodes the CRM total (which has
-    // discount/credit baked in via order.סך_הכל_לתשלום).
+    // ── "חשבונית ללא פירוט" — one general line chosen by the operator ─────
+    // Same wire shape as the proven 2422 single-line fallback below: ONE line
+    // at the raw CRM amount (crmDisplayedTotal); the per-line vatType decides
+    // the gross exactly as for itemized documents. Discount, credit and
+    // delivery are already baked into order.סך_הכל_לתשלום.
+    if (generalItem) {
+      incomeLines.length = 0;
+      incomeLines.push({
+        description: generalItem,
+        quantity: 1,
+        price: crmDisplayedTotal,
+        vatType: lineVatType,
+      });
+      deliveryHandling = 'included in general item (no-details document)';
+    }
+
+    // Discount + credit: skipped entirely in single_* debug modes and in the
+    // no-details mode because the single line already encodes the CRM total
+    // (which has discount/credit baked in via order.סך_הכל_לתשלום).
     const inSingleLineMode =
+      !!generalItem ||
       debugMorningMode === 'single_gross_income_line' ||
       debugMorningMode === 'single_net_income_line';
 
@@ -1183,7 +1209,7 @@ serve(async (req: Request) => {
         ...documentBody,
         income: [
           {
-            description: 'סך הכל הזמנה',
+            description: generalItem ?? 'סך הכל הזמנה',
             quantity: 1,
             price: fallbackLineCents / 100,
             vatType: lineVatType,

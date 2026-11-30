@@ -9,6 +9,7 @@ export const dynamic = 'force-dynamic';
 //     documentType: 'tax_invoice' | 'receipt' | 'invoice_receipt',
 //     paymentMethod?: string,   // required for receipt + invoice_receipt
 //     receiptName?: string,     // "שם לקבלה" — name printed on the document
+//     generalItem?: string,     // "ללא פירוט" — one general line instead of items
 //     clientTaxId?: string,     // ת.ז / ח.פ printed on the document ('' = none)
 //     vatExempt?: boolean,      // לקוח חו"ל — issue the document with no VAT
 //     force?: boolean,          // bypass (הזמנה_id, סוג_מסמך) idempotency
@@ -100,6 +101,10 @@ const bodySchema = z.object({
   // replace it (receipts often have to be issued to a different person).
   // Forwarded to the EF as `receipt_name`; blank/absent = customer name.
   receiptName: z.string().max(200).optional(),
+  // "חשבונית ללא פירוט" — when set, the document carries ONE general income
+  // line with this description for the full order total instead of the
+  // itemized list. Forwarded to the EF as `general_item`; absent = itemized.
+  generalItem: z.string().max(200).optional(),
   // לקוח חו"ל — the document is issued VAT-free (migration 054). Like
   // clientTaxId this is presence-based at the EF: the modal always sends it
   // (pre-filled from the customer card) so `false` is a real answer and not a
@@ -129,6 +134,7 @@ export async function POST(req: NextRequest, props: { params: Promise<{ id: stri
 
   const { documentType, paymentMethod, paymentMethodSource, force, invoiceNotes } = parsed.data;
   const receiptName = parsed.data.receiptName?.trim() || undefined;
+  const generalItem = parsed.data.generalItem?.trim() || undefined;
   // Presence, not truthiness — `''` means "no tax id" and must reach the EF.
   const clientTaxId = parsed.data.clientTaxId === undefined ? undefined : parsed.data.clientTaxId.trim();
   const vatExempt = parsed.data.vatExempt;
@@ -211,6 +217,7 @@ export async function POST(req: NextRequest, props: { params: Promise<{ id: stri
   console.log('[PAYMENT API] forwarding to EF — payment_method:', JSON.stringify(canonicalMethod), '| payment_method_source:', JSON.stringify(paymentMethodSource ?? null));
   console.log('[PAYMENT API] force:', !!force);
   console.log('[PAYMENT API] receiptName provided:', !!receiptName);
+  console.log('[PAYMENT API] generalItem (no-details document):', !!generalItem);
   console.log('[PAYMENT API] clientTaxId provided:', clientTaxId !== undefined, '| value set:', !!clientTaxId);
   console.log('[PAYMENT API] vatExempt provided:', vatExempt !== undefined, '| value:', vatExempt ?? null);
   // Defensive belt-and-suspenders. The schema + canonicalization above
@@ -253,6 +260,7 @@ export async function POST(req: NextRequest, props: { params: Promise<{ id: stri
         payment_method_source: paymentMethodSource ?? undefined,
         invoice_notes: invoiceNotes?.trim() || undefined,
         receipt_name: receiptName,
+        general_item: generalItem,
         client_tax_id: clientTaxId,
         vat_exempt: vatExempt,
         force: !!force,
@@ -296,7 +304,7 @@ export async function POST(req: NextRequest, props: { params: Promise<{ id: stri
       title:        'נוצר מסמך פיננסי',
       description:  `סוג: ${documentType}${canonicalMethod ? ` · אמצעי: ${canonicalMethod}` : ''}`,
       serviceKey:   'morning_documents',
-      metadata:     { document_type: documentType, payment_method: canonicalMethod, receipt_name: receiptName ?? null, client_tax_id: clientTaxId ?? null, vat_exempt: vatExempt ?? null, invoice_id: body.invoice_id, invoice_number: body.invoice_number },
+      metadata:     { document_type: documentType, payment_method: canonicalMethod, receipt_name: receiptName ?? null, general_item: generalItem ?? null, client_tax_id: clientTaxId ?? null, vat_exempt: vatExempt ?? null, invoice_id: body.invoice_id, invoice_number: body.invoice_number },
       request:      req,
     });
     return NextResponse.json({
