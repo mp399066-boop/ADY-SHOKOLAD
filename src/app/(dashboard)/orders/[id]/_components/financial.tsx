@@ -544,7 +544,7 @@ export function InvoicePreviewModal({
   documentType: 'tax_invoice' | 'receipt' | 'invoice_receipt';
   loading: boolean;
   onClose: () => void;
-  onIssue: (paymentMethod: string | undefined, force: boolean, invoiceNotes?: string, receiptName?: string, clientTaxId?: string) => void | Promise<void>;
+  onIssue: (paymentMethod: string | undefined, force: boolean, invoiceNotes?: string, receiptName?: string, clientTaxId?: string, generalItem?: string) => void | Promise<void>;
 }) {
   const [payMethod, setPayMethod]     = useState<string>('');
   const [customMethod, setCustomMethod] = useState<string>('');
@@ -558,10 +558,15 @@ export function InvoicePreviewModal({
   // whatever stands here at issuance time is exactly what Morning receives,
   // so clearing it means the document goes out without a tax id.
   const [clientTaxId, setClientTaxId] = useState<string>('');
+  // "חשבונית ללא פירוט" — the document carries ONE general line (typed here)
+  // for the whole order total instead of the itemized list.
+  const [noDetails, setNoDetails]     = useState<boolean>(false);
+  const [generalItem, setGeneralItem] = useState<string>('');
 
   const needsPayment    = documentType === 'receipt' || documentType === 'invoice_receipt';
   const effectiveMethod = payMethod === 'אחר' ? customMethod.trim() : payMethod;
-  const canSubmit       = !needsPayment || !!effectiveMethod;
+  const generalItemText = generalItem.trim();
+  const canSubmit       = (!needsPayment || !!effectiveMethod) && (!noDetails || !!generalItemText);
   const docLabel        = DOC_LABEL[documentType];
 
   const duplicate = (order.חשבוניות ?? []).some(i =>
@@ -629,6 +634,7 @@ export function InvoicePreviewModal({
       receiptNameChanged ? effectiveReceiptName : undefined,
       // Always sent — the modal is the source of truth for what Morning prints.
       taxIdValue,
+      noDetails ? generalItemText : undefined,
     );
   };
 
@@ -744,8 +750,47 @@ export function InvoicePreviewModal({
             )}
           </PreviewSec>
 
+          {/* "חשבונית ללא פירוט" — replace the item list on the document with
+              one general line for the full amount. */}
+          <PreviewSec title="פירוט במסמך">
+            <label className="flex items-center gap-2 text-[12.5px] cursor-pointer" style={{ color: '#2B1A10' }}>
+              <input
+                type="checkbox"
+                checked={noDetails}
+                onChange={e => setNoDetails(e.target.checked)}
+                className="w-4 h-4 accent-[#7A4820]"
+              />
+              ללא פירוט — פריט כללי אחד במקום רשימת המוצרים
+            </label>
+            {noDetails && (
+              <>
+                <input
+                  type="text"
+                  value={generalItem}
+                  onChange={e => setGeneralItem(e.target.value)}
+                  maxLength={200}
+                  autoFocus
+                  placeholder="שם הפריט שיופיע במסמך, למשל: מארזי שוקולד"
+                  className="mt-2 w-full px-3 h-9 text-[13px] rounded-lg border focus:outline-none focus:ring-2"
+                  style={{ borderColor: '#E8DED2', color: '#2B1A10', backgroundColor: '#F8F6F2' }}
+                />
+                {generalItemText ? (
+                  <div className="mt-2 text-[12px] px-3 py-2 rounded-lg"
+                    style={{ backgroundColor: '#FBF0E4', color: '#8B5E34', border: '1px solid #EDCF98' }}>
+                    במסמך תופיע שורה אחת: <strong>{generalItemText}</strong> × 1 — {formatCurrency(finalPayable)}
+                    {' '}(הסכום כולל משלוח, הנחה וזיכוי).
+                  </div>
+                ) : (
+                  <p className="mt-1.5 text-[11.5px]" style={{ color: '#C05A3C' }}>
+                    יש לרשום שם לפריט הכללי לפני ההפקה.
+                  </p>
+                )}
+              </>
+            )}
+          </PreviewSec>
+
           {/* Order items */}
-          <PreviewSec title={`פריטים (${items.length})`}>
+          <PreviewSec title={noDetails ? `פריטים בהזמנה (${items.length}) — לא יופיעו במסמך` : `פריטים (${items.length})`}>
             {items.length === 0 ? (
               <p className="text-[12px]" style={{ color: '#9B7A5A' }}>אין פריטים</p>
             ) : (
