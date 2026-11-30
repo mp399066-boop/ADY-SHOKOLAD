@@ -12,6 +12,7 @@ import { Input, Select, Textarea } from '@/components/ui/Input';
 import { IconWhatsApp, IconEdit, IconChevronLeft, IconPlus } from '@/components/icons';
 import { CustomerCommunication } from '@/components/CustomerCommunication';
 import { formatDate, formatCurrency } from '@/lib/utils';
+import { balanceShown, vatAddedOnTop, type PaymentLike } from '@/lib/order-balance';
 import toast from 'react-hot-toast';
 import type { Customer, Order, Invoice, CommunicationLog, CustomerCredit } from '@/types/database';
 import { useConfirm } from '@/components/ui/ConfirmProvider';
@@ -438,9 +439,17 @@ export default function CustomerDetailPage() {
   /* ── derived stats ── */
   const completedOrders = customer.הזמנות.filter(o => o.סטטוס_הזמנה === 'הושלמה בהצלחה');
   const totalSpend = completedOrders.reduce((s, o) => s + (o.סך_הכל_לתשלום || 0), 0);
-  const pendingBalance = customer.הזמנות
-    .filter(o => o.סטטוס_תשלום === 'ממתין' || o.סטטוס_תשלום === 'חלקי')
-    .reduce((s, o) => s + (o.סך_הכל_לתשלום || 0), 0);
+  // Same balance the order page shows: VAT added for business customers,
+  // minus what was already paid; cancelled orders and drafts don't count.
+  const pendingBalance = +customer.הזמנות
+    .filter(o => (o.סטטוס_תשלום === 'ממתין' || o.סטטוס_תשלום === 'חלקי')
+      && o.סטטוס_הזמנה !== 'בוטלה' && o.סטטוס_הזמנה !== 'טיוטה')
+    .reduce((s, o) => s + balanceShown(
+      Number(o.סך_הכל_לתשלום) || 0,
+      (o as Order & { תשלומים?: PaymentLike[] }).תשלומים,
+      vatAddedOnTop(customer.סוג_לקוח, o.סוג_הזמנה),
+    ), 0)
+    .toFixed(2);
 
   const whatsappLink = customer.טלפון
     ? `https://wa.me/972${customer.טלפון.replace(/^0/, '').replace(/-/g, '')}`
