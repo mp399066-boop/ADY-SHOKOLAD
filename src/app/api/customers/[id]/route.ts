@@ -24,7 +24,7 @@ export async function GET(_: NextRequest, props: { params: Promise<{ id: string 
     { data: files },
     { data: communications },
   ] = await Promise.all([
-    supabase.from('הזמנות').select('*').eq('לקוח_id', params.id).order('תאריך_יצירה', { ascending: false }),
+    supabase.from('הזמנות').select('*, תשלומים(סכום, סטטוס_תשלום)').eq('לקוח_id', params.id).order('תאריך_יצירה', { ascending: false }),
     supabase.from('חשבוניות').select('*').eq('לקוח_id', params.id).order('תאריך_יצירה', { ascending: false }),
     supabase.from('uploaded_files').select('*').eq('entity_type', 'customer').eq('entity_id', params.id).order('uploaded_at', { ascending: false }),
     supabase.from('תיעוד_תקשורת').select('*').eq('לקוח_id', params.id).order('תאריך', { ascending: false }),
