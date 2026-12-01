@@ -308,3 +308,47 @@ function escapeAttr(s: string): string {
 function escapeText(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
+
+// ── Multi-stop WhatsApp body — one courier, several addresses ───────────────
+// Used by a multi-recipient order (הזמנה לכמה נמענים) when the operator sends
+// one courier all of the order's stops (or just the stops assigned to them)
+// in a single message. Same rules as the single-stop body: no greeting, no
+// courier name, no prices. Every stop keeps its own delivery-update link so
+// the courier can mark each address delivered separately.
+
+export interface CourierStop extends CourierDeliveryDetails {
+  deliveryUpdateUrl: string;
+}
+
+export function buildCourierMultiStopWhatsAppMessage(
+  stops: CourierStop[],
+  orderNumber?: string | null,
+): string {
+  if (stops.length === 1) return buildCourierWhatsAppMessage({ ...stops[0], orderNumber: orderNumber ?? stops[0].orderNumber });
+
+  const lines: string[] = [`משלוחים חדשים מעדי תכשיט שוקולד — ${stops.length} כתובות`];
+  if (orderNumber) lines.push(`הזמנה: ${orderNumber}`);
+
+  // Shared date/time is printed once at the top; a stop with a different
+  // time prints its own.
+  const whens = stops.map(s => formatDateTime(s.deliveryDate, s.deliveryTime));
+  const sharedWhen = whens.every(w => w === whens[0]) ? whens[0] : null;
+  if (sharedWhen) lines.push(`זמן: ${sharedWhen}`);
+
+  stops.forEach((s, i) => {
+    lines.push('', `*${i + 1}. ${s.recipientName || 'נמען'}*`);
+    if (s.recipientPhone) lines.push(`טלפון: ${s.recipientPhone}`);
+    const addr = joinAddress(s.addressStreet, s.addressCity);
+    lines.push(`כתובת: ${addr || 'לא הוזנה כתובת'}`);
+    if (!sharedWhen && whens[i]) lines.push(`זמן: ${whens[i]}`);
+    if (s.items && s.items.length > 0) {
+      const shown = s.items.slice(0, 4).map(it => `${it.quantity}× ${it.name}`);
+      const rest = s.items.length - shown.length;
+      lines.push(clip(`פריטים: ${shown.join(', ')}${rest > 0 ? ` +${rest} נוספים` : ''}`, 200));
+    }
+    if (s.deliveryNotes) lines.push(`הערות: ${clip(s.deliveryNotes, 200)}`);
+    lines.push(`סימון נמסר: ${s.deliveryUpdateUrl}`);
+  });
+
+  return lines.join('\n');
+}

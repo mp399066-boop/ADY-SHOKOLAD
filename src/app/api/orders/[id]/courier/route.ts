@@ -17,7 +17,7 @@ export async function PATCH(req: NextRequest, props: { params: Promise<{ id: str
   if (!auth) return unauthorizedResponse();
   if (!UUID.test(params.id)) return NextResponse.json({ error: 'מזהה לא תקין' }, { status: 400 });
 
-  let body: { courier_id?: string | null };
+  let body: { courier_id?: string | null; delivery_id?: string | null };
   try {
     body = await req.json();
   } catch {
@@ -33,17 +33,31 @@ export async function PATCH(req: NextRequest, props: { params: Promise<{ id: str
     return NextResponse.json({ error: 'שליח לא תקין' }, { status: 400 });
   }
 
+  // Optional: one stop of a multi-recipient order. Without it every delivery
+  // row of the order gets the courier (one courier for all the addresses).
+  const deliveryId =
+    typeof body.delivery_id === 'string' && body.delivery_id.trim() ? body.delivery_id.trim() : null;
+  if (deliveryId && !UUID.test(deliveryId)) {
+    return NextResponse.json({ error: 'משלוח לא תקין' }, { status: 400 });
+  }
+
   const supabase = createAdminClient();
-  const { data: updated, error } = await supabase
+  let updateQuery = supabase
     .from('משלוחים')
     .update({ courier_id: courierId })
-    .eq('הזמנה_id', params.id)
-    .select('id');
+    .eq('הזמנה_id', params.id);
+  // The delivery must belong to THIS order — the הזמנה_id filter above
+  // guarantees a foreign delivery id simply matches nothing.
+  if (deliveryId) updateQuery = updateQuery.eq('id', deliveryId);
+  const { data: updated, error } = await updateQuery.select('id');
 
   if (error) {
     return dbErrorResponse(error, 'orders/[id]/courier');
   }
-  if ((updated?.length ?? 0) > 0 || !courierId) return NextResponse.json({ ok: true });
+  if ((updated?.length ?? 0) > 0 || !courierId) {
+    return NextResponse.json({ ok: true, updated: updated?.length ?? 0 });
+  }
+  if (deliveryId) return NextResponse.json({ error: 'המשלוח לא נמצא בהזמנה הזו' }, { status: 404 });
 
   // No delivery row yet — create it for an approved single-recipient delivery.
   const { data: order, error: orderErr } = await supabase
@@ -63,7 +77,7 @@ export async function PATCH(req: NextRequest, props: { params: Promise<{ id: str
     return NextResponse.json({ error: 'ההזמנה בוטלה' }, { status: 400 });
   }
   if (order.מרובה_נמענים === true) {
-    return NextResponse.json({ error: 'בהזמנה לכמה נמענים משבצים שליח לכל משלוח בדף המשלוחים' }, { status: 400 });
+    return NextResponse.json({ error: 'עדיין אין משלוחים לנמענים של ההזמנה — יש לשמור את הנמענים ולנסות שוב' }, { status: 400 });
   }
 
   const { data: created, error: insErr } = await supabase
