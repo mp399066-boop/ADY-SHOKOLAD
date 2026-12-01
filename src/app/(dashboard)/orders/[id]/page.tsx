@@ -327,6 +327,65 @@ export default function OrderDetailPage() {
     }
   };
 
+  // ── Multi-recipient courier tools ──────────────────────────────────────────
+  // One courier for every address (deliveryId omitted) or a courier per
+  // recipient (deliveryId = that recipient's stop).
+  const [stopCourierBusy, setStopCourierBusy] = useState<string | null>(null);
+  const [allStopsCourier, setAllStopsCourier] = useState('');
+  // Shown when the browser blocked the WhatsApp tab — a link to click instead.
+  const [blockedWaUrl, setBlockedWaUrl] = useState<string | null>(null);
+
+  const assignStopCourier = async (courierId: string | null, deliveryId?: string) => {
+    if (!order) return;
+    setStopCourierBusy(deliveryId ?? 'all');
+    try {
+      const res = await fetch(`/api/orders/${order.id}/courier`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ courier_id: courierId, ...(deliveryId ? { delivery_id: deliveryId } : {}) }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error || 'שגיאה בשמירת שליח');
+      toast.success(!courierId ? 'שיוך שליח בוטל' : deliveryId ? 'שליח שובץ לנמען' : 'השליח שובץ לכל הכתובות');
+      if (!deliveryId) setAllStopsCourier('');
+      reloadOrder();
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : 'שגיאה בשמירת שליח');
+    } finally {
+      setStopCourierBusy(null);
+    }
+  };
+
+  // Asks the server for the WhatsApp link (all of a courier's addresses, or
+  // one stop) and opens it. The tab is opened before the request so the
+  // browser treats it as part of the click and doesn't block it.
+  const sendStopsToCourier = async (target: { courier_id: string } | { delivery_id: string }) => {
+    if (!order) return;
+    const key = 'courier_id' in target ? `wa-${target.courier_id}` : `wa-${target.delivery_id}`;
+    const win = window.open('', '_blank');
+    setStopCourierBusy(key);
+    try {
+      const res = await fetch(`/api/orders/${order.id}/courier-message`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(target),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json.whatsapp_url) throw new Error(json.error || 'שגיאה בהכנת ההודעה לשליח');
+      if (win && !win.closed) {
+        win.location.href = json.whatsapp_url;
+        setBlockedWaUrl(null);
+      } else {
+        setBlockedWaUrl(json.whatsapp_url);
+      }
+    } catch (err: unknown) {
+      if (win && !win.closed) win.close();
+      toast.error(err instanceof Error ? err.message : 'שגיאה בהכנת ההודעה לשליח');
+    } finally {
+      setStopCourierBusy(null);
+    }
+  };
+
   // Creates a new שליח from the order screen and immediately assigns it to
   // this order's משלוחים row. Validation mirrors POST /api/couriers (name is
   // required, plus at least one of phone/email) so the user gets the error
@@ -1656,6 +1715,89 @@ export default function OrderDetailPage() {
                   </p>
                 </div>
               ) : (
+              <>
+              {(() => {
+                // Courier panel: one courier for every address, plus a
+                // WhatsApp button per courier with all of their open stops.
+                const stops = order.משלוחים ?? [];
+                if (stops.length === 0) {
+                  return (
+                    <p className="text-xs mb-3" style={{ color: '#6B4A2D' }}>
+                      אפשר לשבץ שליחים אחרי אישור ההזמנה
+                    </p>
+                  );
+                }
+                const groups = new Map<string, { name: string; count: number }>();
+                for (const s of stops) {
+                  if (!s.courier_id || s.סטטוס_משלוח === 'נמסר') continue;
+                  const g = groups.get(s.courier_id);
+                  if (g) g.count += 1;
+                  else groups.set(s.courier_id, { name: s.שליחים?.שם_שליח || 'שליח', count: 1 });
+                }
+                const unassigned = stops.filter(s => !s.courier_id && s.סטטוס_משלוח !== 'נמסר').length;
+                return (
+                  <div className="rounded-xl border p-3 mb-3 space-y-3" style={{ borderColor: '#E8DED2', backgroundColor: '#FBF8F3' }}>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-xs font-semibold" style={{ color: '#4A2F1B' }}>שליח אחד לכל הכתובות:</span>
+                      <select
+                        value={allStopsCourier}
+                        onChange={e => setAllStopsCourier(e.target.value)}
+                        disabled={stopCourierBusy !== null}
+                        className="text-[12.5px] h-9 px-2 rounded-lg border bg-white disabled:opacity-60"
+                        style={{ borderColor: '#E8DED2', color: '#4A2F1B' }}
+                      >
+                        <option value="">— בחרי שליח —</option>
+                        {courierOptions.map(c => (
+                          <option key={c.id} value={c.id}>{c.שם_שליח}</option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() => allStopsCourier && assignStopCourier(allStopsCourier)}
+                        disabled={!allStopsCourier || stopCourierBusy !== null}
+                        className="text-[12.5px] font-medium h-9 px-3 rounded-lg text-white disabled:opacity-50"
+                        style={{ backgroundColor: '#8B5E34' }}
+                      >
+                        {stopCourierBusy === 'all' ? 'משבץ…' : `שבצי לכל ${stops.length} הכתובות`}
+                      </button>
+                    </div>
+                    <p className="text-[11.5px]" style={{ color: '#9B7A5A' }}>
+                      או בחרי שליח אחר לכל נמען ברשימה למטה.
+                      {unassigned > 0 && <span style={{ color: '#A8442D' }}> {unassigned} כתובות עדיין בלי שליח.</span>}
+                    </p>
+                    {groups.size > 0 && (
+                      <div className="flex flex-wrap gap-2">
+                        {Array.from(groups.entries()).map(([cid, g]) => (
+                          <button
+                            key={cid}
+                            type="button"
+                            onClick={() => sendStopsToCourier({ courier_id: cid })}
+                            disabled={stopCourierBusy !== null}
+                            className="inline-flex items-center text-[12.5px] font-medium h-9 px-3 rounded-lg text-white disabled:opacity-60"
+                            style={{ backgroundColor: '#25D366' }}
+                          >
+                            {stopCourierBusy === `wa-${cid}`
+                              ? 'מכין הודעה…'
+                              : `שלח וואטסאפ ל${g.name} · ${g.count === 1 ? 'כתובת אחת' : `${g.count} כתובות`}`}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    {blockedWaUrl && (
+                      <a
+                        href={blockedWaUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={() => setBlockedWaUrl(null)}
+                        className="inline-block text-[12.5px] font-medium underline"
+                        style={{ color: '#15803D' }}
+                      >
+                        הדפדפן חסם את החלון — לחצי כאן לפתיחת הוואטסאפ
+                      </a>
+                    )}
+                  </div>
+                );
+              })()}
               <ul className="space-y-3">
                 {orderRecipients.map((r, idx) => {
                   const stop = deliveryByRecipient.get(r.id);
@@ -1694,8 +1836,31 @@ export default function OrderDetailPage() {
                           ) : (
                             <span className="text-[11px]" style={{ color: '#A8442D' }}>אין משלוח</span>
                           )}
-                          {stop?.שליחים?.שם_שליח && (
-                            <span className="text-[11px]" style={{ color: '#6B4A2D' }}>שליח: {stop.שליחים.שם_שליח}</span>
+                          {stop?.id && (
+                            <select
+                              value={stop.courier_id ?? ''}
+                              onChange={e => assignStopCourier(e.target.value || null, stop.id)}
+                              disabled={stopCourierBusy !== null}
+                              aria-label={`שליח עבור ${r.שם_נמען}`}
+                              className="text-[12px] h-8 px-2 rounded-lg border bg-white disabled:opacity-60"
+                              style={{ borderColor: '#E8DED2', color: '#4A2F1B' }}
+                            >
+                              <option value="">— שליח —</option>
+                              {courierOptions.map(c => (
+                                <option key={c.id} value={c.id}>{c.שם_שליח}</option>
+                              ))}
+                            </select>
+                          )}
+                          {stop?.id && stop.courier_id && (
+                            <button
+                              type="button"
+                              onClick={() => sendStopsToCourier({ delivery_id: stop.id as string })}
+                              disabled={stopCourierBusy !== null}
+                              className="text-[11.5px] font-medium px-2 py-1 rounded-lg text-white disabled:opacity-60"
+                              style={{ backgroundColor: '#25D366' }}
+                            >
+                              {stopCourierBusy === `wa-${stop.id}` ? 'מכין…' : 'וואטסאפ לשליח (רק נמען זה)'}
+                            </button>
                           )}
                         </div>
                       </div>
@@ -1718,6 +1883,7 @@ export default function OrderDetailPage() {
                   );
                 })}
               </ul>
+              </>
               )}
             </Card>
           )}
