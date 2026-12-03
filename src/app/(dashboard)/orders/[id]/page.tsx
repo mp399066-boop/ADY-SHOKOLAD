@@ -109,6 +109,7 @@ export default function OrderDetailPage() {
     receiptName?: string,
     clientTaxId?: string,
     generalItem?: string,
+    vatExempt?: boolean,
   ): Promise<boolean> => {
     if (!order) return false;
     setIssuingDocType(documentType);
@@ -136,6 +137,8 @@ export default function OrderDetailPage() {
           ...(clientTaxId !== undefined ? { clientTaxId: clientTaxId.trim() } : {}),
           // "חשבונית ללא פירוט" — one general line instead of the item list.
           ...(generalItem?.trim() ? { generalItem: generalItem.trim() } : {}),
+          // לקוח חו"ל — sent whenever the modal supplied it; `false` = normal VAT.
+          ...(typeof vatExempt === 'boolean' ? { vatExempt } : {}),
         }),
       });
       const json = await res.json().catch(() => ({}));
@@ -3362,8 +3365,8 @@ export default function OrderDetailPage() {
           documentType={previewDocType}
           loading={issuingDoc}
           onClose={() => setPreviewDocType(null)}
-          onIssue={async (paymentMethod, force, invoiceNotes, receiptName, clientTaxId, generalItem) => {
-            const ok = await issueDocument(previewDocType, paymentMethod, force, invoiceNotes, receiptName, clientTaxId, generalItem);
+          onIssue={async (paymentMethod, force, invoiceNotes, receiptName, clientTaxId, generalItem, vatExempt) => {
+            const ok = await issueDocument(previewDocType, paymentMethod, force, invoiceNotes, receiptName, clientTaxId, generalItem, vatExempt);
             if (ok) setPreviewDocType(null);
           }}
         />

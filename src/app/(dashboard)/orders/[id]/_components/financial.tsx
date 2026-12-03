@@ -544,7 +544,7 @@ export function InvoicePreviewModal({
   documentType: 'tax_invoice' | 'receipt' | 'invoice_receipt';
   loading: boolean;
   onClose: () => void;
-  onIssue: (paymentMethod: string | undefined, force: boolean, invoiceNotes?: string, receiptName?: string, clientTaxId?: string, generalItem?: string) => void | Promise<void>;
+  onIssue: (paymentMethod: string | undefined, force: boolean, invoiceNotes?: string, receiptName?: string, clientTaxId?: string, generalItem?: string, vatExempt?: boolean) => void | Promise<void>;
 }) {
   const [payMethod, setPayMethod]     = useState<string>('');
   const [customMethod, setCustomMethod] = useState<string>('');
@@ -578,11 +578,17 @@ export function InvoicePreviewModal({
   const cust     = order.לקוחות;
   const custName = cust ? `${cust.שם_פרטי} ${cust.שם_משפחה}`.trim() : '';
   const custTaxId = (cust?.מספר_זהות ?? '').trim();
+  const custVatExempt = cust?.פטור_ממעמ === true;
+  // לקוח חו"ל — the document goes out with no VAT at all. Seeded from the
+  // customer card; the server (create-document → EF vat_exempt) already
+  // treats the sent value as the answer, so what stands here is what Morning gets.
+  const [vatExempt, setVatExempt] = useState<boolean>(false);
   // Pre-fill both document fields from the customer card. The modal is mounted
   // fresh on every open (it is rendered behind `previewDocType &&`), so these
   // run once per issuance and never clobber what the operator typed.
   useEffect(() => { setReceiptName(custName); }, [custName]);
   useEffect(() => { setClientTaxId(custTaxId); }, [custTaxId]);
+  useEffect(() => { setVatExempt(custVatExempt); }, [custVatExempt]);
   // Blank means "no override" — the document goes out to the customer.
   const effectiveReceiptName = receiptName.trim() || custName;
   const receiptNameChanged   = !!custName && effectiveReceiptName !== custName;
@@ -614,13 +620,16 @@ export function InvoicePreviewModal({
   //     payable = total × 1.18. The Morning EF does the same.
   //   • Private / Satmar: it is already the final GROSS — VAT is extracted
   //     from it for display only.
+  //   • Exempt (לקוח חו"ל): no VAT at all — the stored total is the document
+  //     total, exactly as the Morning EF issues it.
   const isBusinessForVat =
+    !vatExempt &&
     (order.סוג_הזמנה as string | undefined) !== 'סאטמר' &&
     (cust?.סוג_לקוח === 'עסקי' ||
      cust?.סוג_לקוח === 'עסקי - קבוע' ||
      cust?.סוג_לקוח === 'עסקי - כמות');
-  const exclVat  = isBusinessForVat ? total : +(total - total * IL_VAT / (1 + IL_VAT)).toFixed(2);
-  const vatAmt   = isBusinessForVat ? +(total * IL_VAT).toFixed(2) : +(total * IL_VAT / (1 + IL_VAT)).toFixed(2);
+  const exclVat  = vatExempt ? total : isBusinessForVat ? total : +(total - total * IL_VAT / (1 + IL_VAT)).toFixed(2);
+  const vatAmt   = vatExempt ? 0 : isBusinessForVat ? +(total * IL_VAT).toFixed(2) : +(total * IL_VAT / (1 + IL_VAT)).toFixed(2);
   const finalPayable = isBusinessForVat ? +(total * (1 + IL_VAT)).toFixed(2) : total;
 
   const handleIssue = async () => {
@@ -635,6 +644,8 @@ export function InvoicePreviewModal({
       // Always sent — the modal is the source of truth for what Morning prints.
       taxIdValue,
       noDetails ? generalItemText : undefined,
+      // Always sent — `false` is a real answer ("charge VAT normally").
+      vatExempt,
     );
   };
 
@@ -750,6 +761,33 @@ export function InvoicePreviewModal({
             )}
           </PreviewSec>
 
+          {/* לקוח חו"ל — document with no VAT at all. Pre-filled from the
+              customer card ("לקוח חו״ל — פטור ממע״מ"). */}
+          <PreviewSec title="מע״מ במסמך">
+            <label className="flex items-center gap-2 text-[12.5px] cursor-pointer" style={{ color: '#2B1A10' }}>
+              <input
+                type="checkbox"
+                checked={vatExempt}
+                onChange={e => setVatExempt(e.target.checked)}
+                className="w-4 h-4 accent-[#7A4820]"
+              />
+              לקוח חו״ל — חשבונית פטורה ממע״מ
+            </label>
+            {vatExempt ? (
+              <div className="mt-2 text-[12px] px-3 py-2 rounded-lg"
+                style={{ backgroundColor: '#FBF0E4', color: '#8B5E34', border: '1px solid #EDCF98' }}>
+                המסמך יופק <strong>ללא מע״מ</strong> — סכום המסמך: {formatCurrency(finalPayable)}.
+                {!custVatExempt ? ' (בכרטיס הלקוח הלקוח לא מסומן כחו״ל — הסימון כאן חל על מסמך זה בלבד.)' : ''}
+              </div>
+            ) : (
+              <p className="mt-1.5 text-[11.5px]" style={{ color: '#9B7A5A' }}>
+                {custVatExempt
+                  ? 'שימי לב: הלקוח מסומן בכרטיס כלקוח חו״ל, אבל מסמך זה יופק עם מע״מ.'
+                  : 'מסמך רגיל עם מע״מ. לסמן רק ללקוח חו״ל.'}
+              </p>
+            )}
+          </PreviewSec>
+
           {/* "חשבונית ללא פירוט" — replace the item list on the document with
               one general line for the full amount. */}
           <PreviewSec title="פירוט במסמך">
@@ -851,7 +889,7 @@ export function InvoicePreviewModal({
                 <span style={{ color: '#2B1A10' }}>{formatCurrency(exclVat)}</span>
               </div>
               <div className="flex justify-between">
-                <span style={{ color: '#9B7A5A' }}>מע״מ 18%</span>
+                <span style={{ color: '#9B7A5A' }}>{vatExempt ? 'מע״מ (פטור — לקוח חו״ל)' : 'מע״מ 18%'}</span>
                 <span style={{ color: '#2B1A10' }}>{formatCurrency(vatAmt)}</span>
               </div>
               <div className="flex justify-between text-[13px] font-bold pt-1.5"
