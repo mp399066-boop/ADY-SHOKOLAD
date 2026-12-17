@@ -248,7 +248,7 @@ export default function CostFormModal({ open, initial, data, rawById, recipesByI
           {/* ── Sub-recipes ── */}
           <div className="space-y-2">
             <div className="text-xs font-medium" style={{ color: C.sub }}>
-              מתכונים שמרכיבים את המוצר — ולכל מתכון: לכמה יחידות של המוצר מספיקה אצווה אחת שלו
+              מתכונים שמרכיבים את המוצר — ולכל מתכון: לכמה יחידות של המוצר מספיקה הכנה אחת שלו
             </div>
             {parts.length === 0 && (
               <div className="text-xs" style={{ color: C.faint }}>עדיין לא נבחרו מתכונים.</div>
@@ -269,13 +269,13 @@ export default function CostFormModal({ open, initial, data, rawById, recipesByI
                       </select>
                     </div>
                     <div className="w-32 space-y-1">
-                      <label className="block text-[11px]" style={{ color: C.sub }}>יחידות מאצווה</label>
+                      <label className="block text-[11px]" style={{ color: C.sub }}>יחידות מהכנה אחת</label>
                       <input type="number" min={0.01} step={1} value={p.units} disabled={!p.recipeId}
                         onChange={e => setPart(i, { units: e.target.value })} aria-label={`יחידות ממתכון ${i + 1}`}
                         className="w-full px-3 py-2 text-sm rounded-lg border border-[#E8DED2] bg-white tabular-nums focus:outline-none focus:border-[#C9A46A]" />
                     </div>
-                    <div className="w-36 space-y-1">
-                      <label className="block text-[11px]" style={{ color: C.sub }}>זמן עבודה לאצווה (דק׳)</label>
+                    <div className="w-44 space-y-1">
+                      <label className="block text-[11px]" style={{ color: C.sub }}>זמן עבודה להכנה אחת (דק׳)</label>
                       <input type="number" min={0} step={1} value={p.recipeId ? recipeTimes[p.recipeId] ?? '' : ''}
                         disabled={!p.recipeId || !data.recipeLaborReady}
                         onChange={e => setRecipeTimes(t => ({ ...t, [p.recipeId]: e.target.value }))} aria-label={`זמן עבודה למתכון ${i + 1}`}
@@ -288,12 +288,12 @@ export default function CostFormModal({ open, initial, data, rawById, recipesByI
                   </div>
                   {part && rc && (
                     <div className="text-xs" style={{ color: C.sub }}>
-                      {money(rc.batchTotal)} לאצווה ÷ {part.units} יחידות = <b style={{ color: C.text }}>{money(Math.round(part.perUnit * 100) / 100)} ליחידה</b>
+                      {money(rc.batchTotal)} להכנה אחת ÷ {part.units} יחידות = <b style={{ color: C.text }}>{money(Math.round(part.perUnit * 100) / 100)} ליחידה</b>
                       {part.units !== rc.yield && <span style={{ color: C.faint }}> (במתכון כתוב שיוצאות {rc.yield})</span>}
                       {rc.issues > 0 && <span style={{ color: C.amber }}> · {rc.issues} רכיבים לא חושבו (חסר מחיר / יחידות לא תואמות) — העלות חלקית</span>}
                       {rc.lines.some(l => l.suspicious) && <span style={{ color: C.amber }}> · יש מחיר חשוד (מחיר לגרם/מ״ל גבוה מדי)</span>}
                       {part.minutesPerUnit > 0 && (
-                        <> · עבודה: {formatMinutes(part.recipe.זמן_עבודה_דקות)} לאצווה ÷ {part.units} = <b style={{ color: C.text }}>{formatMinutes(part.minutesPerUnit)} ליחידה</b></>
+                        <> · עבודה: {formatMinutes(part.recipe.זמן_עבודה_דקות)} להכנה אחת ÷ {part.units} = <b style={{ color: C.text }}>{formatMinutes(part.minutesPerUnit)} ליחידה</b></>
                       )}
                       {' '}
                       <button type="button" className="underline" style={{ color: C.brand }} onClick={() => setShowLines(s => (s === i ? null : i))}>
@@ -455,8 +455,8 @@ export default function CostFormModal({ open, initial, data, rawById, recipesByI
               : preview.minutesPerUnit > 0
                 ? <span style={{ color: C.amber }}>כדי לחשב לפי זמן, יש להגדיר עלות שעת עבודה בראש העמוד.</span>
                 : hasRecipes
-                  ? 'הכי מדויק: להזין זמן עבודה לאצווה בכל מתכון למעלה.'
-                  : 'אפשר להזין זמן לאצווה שלמה (למשל 4 שעות ל-100 פטיפורים) או ליחידה אחת.'}
+                  ? 'הכי מדויק: להזין בכל מתכון למעלה כמה זמן לוקחת הכנה אחת שלו.'
+                  : 'אפשר להזין זמן להכנה שלמה (למשל 4 שעות ל-100 פטיפורים) או ליחידה אחת.'}
           </div>
           <Input label="עלות עבודה ידנית (₪ ליחידה) — בשימוש כשאין זמן עבודה" type="number" min={0} step={0.01}
             value={manualLabor} onChange={e => setManualLabor(e.target.value)} />
