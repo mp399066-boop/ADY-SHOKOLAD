@@ -5,12 +5,12 @@ import { z } from 'zod';
 import { createAdminClient } from '@/lib/supabase/server';
 import { requireAdminUser, forbiddenResponse } from '@/lib/auth/requireAuthorizedUser';
 import {
-  costRowInputSchema, COST_COLUMNS, RECIPE_LINKS_MIGRATION_HINT, MATERIAL_LINKS_MIGRATION_HINT, normalizeCostRow,
+  costRowInputSchema, COST_COLUMNS, RECIPE_LINKS_MIGRATION_HINT, MATERIAL_LINKS_MIGRATION_HINT, RECIPE_LABOR_MIGRATION_HINT, normalizeCostRow,
 } from '@/lib/product-costs-schema';
 import {
   validateCostLinks, isDuplicateName, DUPLICATE_NAME_ERROR,
   needsRecipeLinksTable, recipeLinksTableReady, saveCostRecipeLinks,
-  materialLinksTableReady, saveCostMaterialLinks,
+  materialLinksTableReady, saveCostMaterialLinks, saveRecipeLaborTimes,
 } from '@/lib/product-costs-server';
 
 // PATCH  /api/costs/:id → replace the editable fields of one cost row
@@ -32,12 +32,21 @@ export async function PATCH(req: NextRequest, props: { params: Promise<{ id: str
   const supabase = createAdminClient();
   const linkError = await validateCostLinks(supabase, parsed.data);
   if (linkError) return NextResponse.json({ error: linkError }, { status: 400 });
-  const { מתכונים: recipeLinks, חומרים: materialLinks, ...fields } = parsed.data;
+  const { מתכונים: recipeLinks, חומרים: materialLinks, זמני_מתכונים: recipeTimes, ...fields } = parsed.data;
   if (recipeLinks && await needsRecipeLinksTable(supabase, recipeLinks) && !(await recipeLinksTableReady(supabase))) {
     return NextResponse.json({ error: RECIPE_LINKS_MIGRATION_HINT }, { status: 400 });
   }
   if (materialLinks?.length && !(await materialLinksTableReady(supabase))) {
     return NextResponse.json({ error: MATERIAL_LINKS_MIGRATION_HINT }, { status: 400 });
+  }
+  // Recipe times first: before migration 077 nothing is saved and the hint is shown.
+  if (recipeTimes?.length) {
+    const savedTimes = await saveRecipeLaborTimes(supabase, recipeTimes);
+    if (savedTimes === 'missing') return NextResponse.json({ error: RECIPE_LABOR_MIGRATION_HINT }, { status: 400 });
+    if (savedTimes !== 'ok') {
+      console.error('[costs PATCH recipe times]', { code: savedTimes.code });
+      return NextResponse.json({ error: 'שמירת זמני העבודה של המתכונים נכשלה' }, { status: 500 });
+    }
   }
 
   const { data, error } = await supabase

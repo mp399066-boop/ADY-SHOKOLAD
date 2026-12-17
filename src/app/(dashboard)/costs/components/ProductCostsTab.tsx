@@ -52,7 +52,7 @@ export default function ProductCostsTab({ data, rawById, recipesById, reload, in
       if (q && !matchesSearch(`${productSearchText(row.שם, item?.sku)} ${row.גודל ?? ''} ${recipeNames}`, q)) return false;
       if (filter === 'missing') return !cost.complete;
       if (filter === 'recipe') return cost.materialsSource === 'recipe';
-      if (filter === 'no_time') return !(Number(row.זמן_עבודה_דקות) > 0);
+      if (filter === 'no_time') return !(cost.minutesPerUnit > 0);
       return true;
     });
   }, [computed, search, filter, recipesById]);
@@ -92,11 +92,12 @@ export default function ProductCostsTab({ data, rawById, recipesById, reload, in
   };
 
   const exportExcel = async () => {
-    const header: Cell[] = ['שם המוצר', 'גודל', 'מוצר בקטלוג', 'עלות חומרים', 'מקור עלות החומרים', 'זמן עבודה (דקות)', 'ליחידות', 'עלות עבודה', 'מקור עלות העבודה', 'עלות ליחידה', 'מחיר מכירה לפני מע״מ', 'רווח ₪', 'רווח %', 'הערות'];
+    const header: Cell[] = ['שם המוצר', 'גודל', 'מוצר בקטלוג', 'עלות חומרים', 'מקור עלות החומרים', 'זמן עבודה ליחידה (דקות)', 'מזה מהמתכונים (דקות)', 'עלות עבודה', 'מקור עלות העבודה', 'עלות ליחידה', 'מחיר מכירה לפני מע״מ', 'רווח ₪', 'רווח %', 'הערות'];
     const rows: Cell[][] = computed.map(({ row, cost, item, salePrice, margin, profit }) => [
       row.שם, row.גודל ?? '', item?.name ?? '',
       cost.materials, materialsSourceText(cost),
-      row.זמן_עבודה_דקות, row.זמן_עבודה_דקות ? row.יחידות_בזמן_עבודה : null,
+      cost.minutesPerUnit > 0 ? Math.round(cost.minutesPerUnit * 100) / 100 : null,
+      cost.recipeMinutes > 0 ? Math.round(cost.recipeMinutes * 100) / 100 : null,
       cost.labor, laborSourceText(cost),
       cost.total, salePrice || null, profit, margin, row.הערות ?? '',
     ]);
@@ -182,9 +183,13 @@ export default function ProductCostsTab({ data, rawById, recipesById, reload, in
                     <SourceNote text={materialsSourceText(cost)} warn={cost.recipeIssues > 0 || cost.recipeSuspicious > 0} />
                   </Td>
                   <Td>
-                    <span className="tabular-nums">{formatMinutes(row.זמן_עבודה_דקות)}</span>
-                    {Number(row.זמן_עבודה_דקות) > 0 && row.יחידות_בזמן_עבודה > 1 && (
-                      <div className="text-xs" style={{ color: C.faint }}>ל-{row.יחידות_בזמן_עבודה} יחידות</div>
+                    <span className="tabular-nums">{formatMinutes(cost.minutesPerUnit)}</span>
+                    {cost.minutesPerUnit > 0 && (
+                      <div className="text-xs" style={{ color: C.faint }}>
+                        {cost.recipeMinutes > 0 && cost.extraMinutes > 0
+                          ? `ליחידה · ${formatMinutes(cost.recipeMinutes)} מתכונים + ${formatMinutes(cost.extraMinutes)} נוסף`
+                          : cost.recipeMinutes > 0 ? 'ליחידה · לפי מתכונים' : 'ליחידה'}
+                      </div>
                     )}
                   </Td>
                   <Td>
@@ -401,7 +406,7 @@ function materialsSourceText(cost: RowCost): string {
 }
 
 function laborSourceText(cost: RowCost): string {
-  if (cost.laborSource === 'time') return 'לפי זמן';
+  if (cost.laborSource === 'time') return cost.recipeMinutes > 0 ? 'לפי זמן המתכונים' : 'לפי זמן';
   if (cost.laborNeedsRate) return 'חסרה עלות שעה';
   if (cost.laborSource === 'manual') return 'ידני';
   return '';

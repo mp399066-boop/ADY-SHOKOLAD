@@ -9,8 +9,11 @@
 //            a box, a note card…) × quantity per unit at today's price.
 //            Raw-material prices always count BEFORE VAT (the business gets
 //            the VAT back) — a price entered with VAT is divided by 1.18.
-//   עבודה  — production time × hourly rate ÷ units made in that time; falls
-//            back to the manual amount until a time (and a rate) is entered.
+//   עבודה  — work time per unit × hourly rate. The time is per RECIPE
+//            (migration 077): each sub-recipe's batch time ÷ units of this
+//            product one batch makes, plus any extra time entered on the
+//            product itself (assembly, packing…) ÷ units made in that time.
+//            Falls back to the manual amount until a time (and a rate) exists.
 //
 // Pure functions only — used by the page for live previews.
 
@@ -97,6 +100,8 @@ export interface CostRecipe {
   יחידת_תפוקה: string | null;
   production_target_type: 'sale_product' | 'petit_four' | null;
   production_target_id: string | null;
+  /** Work time for one whole batch of the recipe, in minutes (migration 077). */
+  זמן_עבודה_דקות?: number | null;
   רכיבי_מתכון: CostRecipeIngredient[];
 }
 
@@ -237,6 +242,12 @@ export interface RowCost {
   extraCount: number;
   labor: number | null;
   laborSource: LaborSource;
+  /** Work minutes per unit that come from the sub-recipes' batch times. */
+  recipeMinutes: number;
+  /** Extra work minutes per unit entered on the product itself. */
+  extraMinutes: number;
+  /** recipeMinutes + extraMinutes. */
+  minutesPerUnit: number;
   /** Time was entered but there's no hourly rate yet → manual/none fallback used. */
   laborNeedsRate: boolean;
   total: number | null;
@@ -258,6 +269,14 @@ export interface RecipePart {
   cost: RecipeCost;
   /** This recipe's share of the product's unit cost (unrounded). */
   perUnit: number;
+  /** This recipe's share of the product's work time, minutes per unit (0 = no time on the recipe). */
+  minutesPerUnit: number;
+}
+
+/** A recipe's batch work time in minutes, or 0 when none was entered. */
+export function recipeMinutes(recipe: Pick<CostRecipe, 'זמן_עבודה_דקות'>): number {
+  const m = Number(recipe.זמן_עבודה_דקות);
+  return Number.isFinite(m) && m > 0 ? m : 0;
 }
 
 /**
@@ -280,7 +299,7 @@ export function rowRecipeParts(
     const cost = recipeCost(recipe, rawById);
     const units = Number(l.יחידות) > 0 ? Number(l.יחידות) : cost.yield;
     // cost.perUnit × cost.yield = the unrounded batch total.
-    parts.push({ recipe, units, cost, perUnit: (cost.perUnit * cost.yield) / units });
+    parts.push({ recipe, units, cost, perUnit: (cost.perUnit * cost.yield) / units, minutesPerUnit: recipeMinutes(recipe) / units });
   }
   return parts;
 }
@@ -295,7 +314,9 @@ export function computeRowCost(
   let materialsSource: MaterialsSource = 'none';
   let recipeIssues = 0;
   let recipeSuspicious = 0;
-  const parts = row.חומרים_לפי_מתכון ? rowRecipeParts(row, recipesById, rawById) : [];
+  // Sub-recipes count for work time even when materials are entered manually.
+  const allParts = rowRecipeParts(row, recipesById, rawById);
+  const parts = row.חומרים_לפי_מתכון ? allParts : [];
   if (parts.length) {
     materials = parts.reduce((s, p) => s + p.perUnit, 0);
     materialsSource = 'recipe';
@@ -317,11 +338,14 @@ export function computeRowCost(
 
   let labor: number | null = null;
   let laborSource: LaborSource = 'none';
-  const minutes = row.זמן_עבודה_דקות != null ? Number(row.זמן_עבודה_דקות) : null;
-  const hasTime = minutes != null && minutes > 0;
+  const recipeMin = allParts.reduce((s, p) => s + p.minutesPerUnit, 0);
+  const rowMin = Number(row.זמן_עבודה_דקות);
+  const extraMin = Number.isFinite(rowMin) && rowMin > 0 ? rowMin / (Number(row.יחידות_בזמן_עבודה) > 0 ? Number(row.יחידות_בזמן_עבודה) : 1) : 0;
+  const minutesPerUnit = recipeMin + extraMin;
+  const hasTime = minutesPerUnit > 0;
   const rate = hourlyRate != null && hourlyRate > 0 ? hourlyRate : null;
   if (hasTime && rate) {
-    labor = laborFromTime(minutes!, Number(row.יחידות_בזמן_עבודה) || 1, rate);
+    labor = laborFromTime(minutesPerUnit, 1, rate);
     laborSource = 'time';
   } else if (row.עלות_עבודה_ידנית != null) {
     labor = Number(row.עלות_עבודה_ידנית);
@@ -338,6 +362,9 @@ export function computeRowCost(
     extraCount: extraLines.length,
     labor: labor == null ? null : round2(labor),
     laborSource,
+    recipeMinutes: recipeMin,
+    extraMinutes: extraMin,
+    minutesPerUnit,
     laborNeedsRate: hasTime && !rate,
     total,
     complete: materials != null && labor != null && recipeIssues === 0 && recipeSuspicious === 0,
@@ -354,7 +381,8 @@ export function marginPct(price: number | null | undefined, cost: number | null)
 /** 90 → "1:30 ש׳", 25 → "25 דק׳". */
 export function formatMinutes(min: number | null | undefined): string {
   if (min == null || !(min > 0)) return '—';
-  const m = Math.round(min * 10) / 10;
+  // Per-unit shares of a batch can be under a minute (0.04) — keep 2 decimals there.
+  const m = min < 1 ? Math.round(min * 100) / 100 : Math.round(min * 10) / 10;
   if (m < 60) return `${m} דק׳`;
   const h = Math.floor(m / 60);
   const rest = Math.round(m - h * 60);
@@ -380,6 +408,8 @@ export interface CostsData {
   recipeLinksReady: boolean;
   /** false until migration 071 (חומרי_עלות — raw materials directly on a product) is run. */
   materialLinksReady: boolean;
+  /** false until migration 077 (מתכונים.זמן_עבודה_דקות — work time per recipe) is run. */
+  recipeLaborReady: boolean;
   catalog: CatalogItem[];
   hourlyRate: number | null;
 }

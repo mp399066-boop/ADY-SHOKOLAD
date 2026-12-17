@@ -6,7 +6,7 @@ import { Modal } from '@/components/ui/Modal';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import {
-  computeRowCost, rowRecipeParts, costLine, compatibleUnits, marginPct, salePriceBeforeVat, LINE_ISSUE_LABEL,
+  computeRowCost, rowRecipeParts, costLine, compatibleUnits, marginPct, salePriceBeforeVat, formatMinutes, LINE_ISSUE_LABEL,
   type CostRawMaterial, type CostRecipe, type CostRow, type CostsData,
 } from '@/lib/product-costs';
 import { C, money } from '../../finance/components/shared';
@@ -39,6 +39,8 @@ export default function CostFormModal({ open, initial, data, rawById, recipesByI
   const [parts, setParts] = useState<PartDraft[]>([]);
   // Raw materials used directly per unit (box, note card…).
   const [items, setItems] = useState<MaterialDraft[]>([]);
+  // Batch work time (minutes) per recipe id — saved on the recipe (migration 077).
+  const [recipeTimes, setRecipeTimes] = useState<Record<string, string>>({});
   const [useRecipe, setUseRecipe] = useState(false);
   const [manualMaterials, setManualMaterials] = useState('');
   const [hours, setHours] = useState('');
@@ -60,6 +62,7 @@ export default function CostFormModal({ open, initial, data, rawById, recipesByI
       ? r.מתכונים
       : r?.מתכון_id ? [{ מתכון_id: r.מתכון_id, יחידות: recipesById.get(r.מתכון_id)?.כמות_תוצר ?? 1 }] : [];
     setParts(links.map(l => ({ recipeId: l.מתכון_id, units: String(l.יחידות) })));
+    setRecipeTimes(Object.fromEntries([...recipesById.values()].map(rc => [rc.id, rc.זמן_עבודה_דקות ? String(rc.זמן_עבודה_דקות) : ''])));
     setItems((r?.חומרים ?? []).map(l => ({ materialId: l.חומר_גלם_id, qty: String(l.כמות), unit: l.יחידת_מידה })));
     setUseRecipe(!!r?.חומרים_לפי_מתכון);
     setManualMaterials(r?.עלות_חומרים_ידנית != null ? String(r.עלות_חומרים_ידנית) : '');
@@ -82,7 +85,16 @@ export default function CostFormModal({ open, initial, data, rawById, recipesByI
     מתכון_id: p.recipeId,
     יחידות: Number(p.units) > 0 ? Number(p.units) : (recipesById.get(p.recipeId)?.כמות_תוצר ?? 1),
   })), [parts, recipesById]);
-  const recipeParts = useMemo(() => rowRecipeParts({ מתכון_id: null, מתכונים: links }, recipesById, rawById), [links, recipesById, rawById]);
+  // Recipes with the batch times being edited here, for the live preview.
+  const editedRecipes = useMemo(() => {
+    const m = new Map(recipesById);
+    for (const [id, t] of Object.entries(recipeTimes)) {
+      const rc = m.get(id);
+      if (rc) m.set(id, { ...rc, זמן_עבודה_דקות: Number(t) > 0 ? Number(t) : null });
+    }
+    return m;
+  }, [recipesById, recipeTimes]);
+  const recipeParts = useMemo(() => rowRecipeParts({ מתכון_id: null, מתכונים: links }, editedRecipes, rawById), [links, editedRecipes, rawById]);
   const partByRecipe = new Map(recipeParts.map(p => [p.recipe.id, p]));
   const hasRecipes = links.length > 0;
   // Rows with a material and a valid quantity.
@@ -101,7 +113,7 @@ export default function CostFormModal({ open, initial, data, rawById, recipesByI
     זמן_עבודה_דקות: totalMinutes > 0 ? totalMinutes : null,
     יחידות_בזמן_עבודה: Number(units) > 0 ? Number(units) : 1,
     עלות_עבודה_ידנית: parseNum(manualLabor),
-  }, recipesById, rawById, data.hourlyRate);
+  }, editedRecipes, rawById, data.hourlyRate);
   // Before VAT: a linked catalog product's retail price less VAT, else the
   // price saved on the row itself.
   const salePrice = item?.type === 'sale_product' ? salePriceBeforeVat(item.price) : (initial?.מחיר_מכירה ?? null);
@@ -153,6 +165,11 @@ export default function CostFormModal({ open, initial, data, rawById, recipesByI
     const chosenItems = items.filter(m => m.materialId);
     if (chosenItems.some(m => !(Number(m.qty) > 0))) { toast.error('הכמות של חומר גלם חייבת להיות גדולה מ-0'); return; }
     if (new Set(chosenItems.map(m => m.materialId)).size !== chosenItems.length) { toast.error('אותו חומר גלם נבחר פעמיים'); return; }
+    if (chosen.some(p => parseNum(recipeTimes[p.recipeId] ?? '') != null && !(Number(recipeTimes[p.recipeId]) >= 0))) { toast.error('זמן העבודה של מתכון לא תקין'); return; }
+    // Only recipes whose time was changed here — the time belongs to the recipe.
+    const changedTimes = chosen
+      .map(p => ({ מתכון_id: p.recipeId, דקות: Number(recipeTimes[p.recipeId]) > 0 ? Math.round(Number(recipeTimes[p.recipeId]) * 100) / 100 : null }))
+      .filter(t => t.דקות !== (recipesById.get(t.מתכון_id)?.זמן_עבודה_דקות ?? null));
 
     const [type, id] = targetKey ? targetKey.split(':') : [null, null];
     const body = {
@@ -164,6 +181,7 @@ export default function CostFormModal({ open, initial, data, rawById, recipesByI
       מתכונים: links,
       // Before migration 071 send nothing, so saving other fields still works.
       ...(data.materialLinksReady || materialLinks.length ? { חומרים: materialLinks } : {}),
+      ...(changedTimes.length ? { זמני_מתכונים: changedTimes } : {}),
       חומרים_לפי_מתכון: useRecipe && hasRecipes,
       עלות_חומרים_ידנית: parseNum(manualMaterials),
       זמן_עבודה_דקות: totalMinutes > 0 ? Math.round(totalMinutes * 100) / 100 : null,
@@ -256,6 +274,13 @@ export default function CostFormModal({ open, initial, data, rawById, recipesByI
                         onChange={e => setPart(i, { units: e.target.value })} aria-label={`יחידות ממתכון ${i + 1}`}
                         className="w-full px-3 py-2 text-sm rounded-lg border border-[#E8DED2] bg-white tabular-nums focus:outline-none focus:border-[#C9A46A]" />
                     </div>
+                    <div className="w-36 space-y-1">
+                      <label className="block text-[11px]" style={{ color: C.sub }}>זמן עבודה לאצווה (דק׳)</label>
+                      <input type="number" min={0} step={1} value={p.recipeId ? recipeTimes[p.recipeId] ?? '' : ''}
+                        disabled={!p.recipeId || !data.recipeLaborReady}
+                        onChange={e => setRecipeTimes(t => ({ ...t, [p.recipeId]: e.target.value }))} aria-label={`זמן עבודה למתכון ${i + 1}`}
+                        className="w-full px-3 py-2 text-sm rounded-lg border border-[#E8DED2] bg-white tabular-nums focus:outline-none focus:border-[#C9A46A]" />
+                    </div>
                     <button type="button" onClick={() => { setParts(ps => ps.filter((_, j) => j !== i)); setShowLines(null); }}
                       className="px-2 py-2 text-xs rounded-md" style={{ color: C.red }}>
                       הסרה
@@ -267,6 +292,9 @@ export default function CostFormModal({ open, initial, data, rawById, recipesByI
                       {part.units !== rc.yield && <span style={{ color: C.faint }}> (במתכון כתוב שיוצאות {rc.yield})</span>}
                       {rc.issues > 0 && <span style={{ color: C.amber }}> · {rc.issues} רכיבים לא חושבו (חסר מחיר / יחידות לא תואמות) — העלות חלקית</span>}
                       {rc.lines.some(l => l.suspicious) && <span style={{ color: C.amber }}> · יש מחיר חשוד (מחיר לגרם/מ״ל גבוה מדי)</span>}
+                      {part.minutesPerUnit > 0 && (
+                        <> · עבודה: {formatMinutes(part.recipe.זמן_עבודה_דקות)} לאצווה ÷ {part.units} = <b style={{ color: C.text }}>{formatMinutes(part.minutesPerUnit)} ליחידה</b></>
+                      )}
                       {' '}
                       <button type="button" className="underline" style={{ color: C.brand }} onClick={() => setShowLines(s => (s === i ? null : i))}>
                         {showLines === i ? 'הסתרת פירוט' : 'פירוט רכיבים'}
@@ -309,6 +337,16 @@ export default function CostFormModal({ open, initial, data, rawById, recipesByI
                 </span>
               )}
             </div>
+            {hasRecipes && data.recipeLaborReady && (
+              <div className="text-xs" style={{ color: C.faint }}>
+                זמן העבודה נשמר על המתכון עצמו — ומתעדכן בכל המוצרים שמשתמשים באותו מתכון.
+              </div>
+            )}
+            {!data.recipeLaborReady && (
+              <div className="text-xs" style={{ color: C.amber }}>
+                כדי להזין זמן עבודה לפי מתכון יש להריץ את מיגרציה 077 ב-Supabase.
+              </div>
+            )}
             {!data.recipeLinksReady && (
               <div className="text-xs" style={{ color: C.amber }}>
                 כדי לשייך יותר ממתכון אחד, או לשנות כמה יחידות יוצאות ממתכון, יש להריץ את מיגרציה 070 ב-Supabase.
@@ -392,21 +430,37 @@ export default function CostFormModal({ open, initial, data, rawById, recipesByI
         {/* ── Labor ── */}
         <div className={sectionCls} style={sectionStyle}>
           <div className="text-sm font-semibold" style={{ color: C.text }}>זמן עבודה</div>
+          {preview.recipeMinutes > 0 && (
+            <div className="text-xs" style={{ color: C.sub }}>
+              מהמתכונים: <b style={{ color: C.text }}>{formatMinutes(preview.recipeMinutes)} ליחידה</b>.
+              {' '}כאן אפשר להוסיף זמן שלא שייך לאף מתכון — הרכבה, קישוט, אריזה.
+            </div>
+          )}
+          {preview.recipeMinutes > 0 && totalMinutes > 0 && (
+            <div className="text-xs" style={{ color: C.amber }}>
+              שימי לב: הזמן שכאן מתווסף לזמן המתכונים. אם הוא כבר כולל את הכנת המתכונים — יש למחוק אותו כדי שלא ייספר פעמיים.
+            </div>
+          )}
+          <div className="text-xs font-medium" style={{ color: C.sub }}>{hasRecipes ? 'זמן נוסף למוצר עצמו' : 'זמן עבודה למוצר'}</div>
           <div className="grid grid-cols-3 gap-3">
             <Input label="שעות" type="number" min={0} step={1} value={hours} onChange={e => setHours(e.target.value)} />
             <Input label="דקות" type="number" min={0} step={1} value={minutes} onChange={e => setMinutes(e.target.value)} />
             <Input label="כמה יחידות מייצרים בזמן הזה" type="number" min={1} step={1} value={units} onChange={e => setUnits(e.target.value)} />
           </div>
           <div className="text-xs" style={{ color: C.sub }}>
-            {totalMinutes > 0 && data.hourlyRate
-              ? <>עבודה: {money(data.hourlyRate)} לשעה × {Math.round(totalMinutes * 10) / 10} דקות ÷ {Number(units) || 1} יחידות = <b style={{ color: C.text }}>{money(preview.labor ?? 0)} ליחידה</b></>
-              : totalMinutes > 0
+            {preview.minutesPerUnit > 0 && data.hourlyRate
+              ? <>עבודה: {money(data.hourlyRate)} לשעה × {formatMinutes(preview.minutesPerUnit)} ליחידה
+                  {preview.recipeMinutes > 0 && preview.extraMinutes > 0 && <> ({formatMinutes(preview.recipeMinutes)} מתכונים + {formatMinutes(preview.extraMinutes)} נוסף)</>}
+                  {' '}= <b style={{ color: C.text }}>{money(preview.labor ?? 0)} ליחידה</b></>
+              : preview.minutesPerUnit > 0
                 ? <span style={{ color: C.amber }}>כדי לחשב לפי זמן, יש להגדיר עלות שעת עבודה בראש העמוד.</span>
-                : 'אפשר להזין זמן לאצווה שלמה (למשל 4 שעות ל-100 פטיפורים) או ליחידה אחת.'}
+                : hasRecipes
+                  ? 'הכי מדויק: להזין זמן עבודה לאצווה בכל מתכון למעלה.'
+                  : 'אפשר להזין זמן לאצווה שלמה (למשל 4 שעות ל-100 פטיפורים) או ליחידה אחת.'}
           </div>
           <Input label="עלות עבודה ידנית (₪ ליחידה) — בשימוש כשאין זמן עבודה" type="number" min={0} step={0.01}
             value={manualLabor} onChange={e => setManualLabor(e.target.value)} />
-          {laborAsMinutes != null && totalMinutes === 0 && (
+          {laborAsMinutes != null && preview.minutesPerUnit === 0 && (
             <div className="text-xs" style={{ color: C.sub }}>
               לפי עלות שעה של {money(data.hourlyRate!)}, {money(Number(manualLabor))} עבודה ≈ {Math.round(laborAsMinutes * 10) / 10} דקות ליחידה.{' '}
               <button type="button" className="underline" style={{ color: C.brand }}
