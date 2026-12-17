@@ -34,6 +34,16 @@ export const costRowInputSchema = z.object({
     .refine(list => new Set(list.map(l => l.חומר_גלם_id)).size === list.length, { message: 'אותו חומר גלם נבחר פעמיים' })
     // Missing = leave the row's raw materials as they are.
     .optional(),
+  // Batch work time of the row's recipes (migration 077) — saved on the
+  // recipe itself, so it counts for every product that uses it.
+  זמני_מתכונים:       z.array(z.object({
+    מתכון_id: z.string().uuid(),
+    דקות:     z.union([z.null(), z.coerce.number().finite().min(0, 'זמן לא יכול להיות שלילי').max(100_000)])
+      .transform(v => (v == null || v === 0 ? null : round2(v))),
+  })).max(30, 'אפשר לשייך עד 30 מתכונים למוצר')
+    .refine(list => new Set(list.map(l => l.מתכון_id)).size === list.length, { message: 'אותו מתכון נבחר פעמיים' })
+    // Missing = leave the recipes' times as they are.
+    .optional(),
   חומרים_לפי_מתכון:   z.boolean().default(false),
   עלות_חומרים_ידנית:  optMoney,
   זמן_עבודה_דקות:     z.union([z.null(), z.coerce.number().finite().min(0, 'זמן לא יכול להיות שלילי').max(100_000)])
@@ -78,6 +88,9 @@ export const RECIPE_LINKS_MIGRATION_HINT =
 
 export const MATERIAL_LINKS_MIGRATION_HINT =
   'כדי להוסיף חומרי גלם ישירות למוצר (קופסה, פתקית וכו׳) יש להריץ את מיגרציה 071 (supabase/migrations/071_cost_row_materials.sql) ב-Supabase SQL Editor.';
+
+export const RECIPE_LABOR_MIGRATION_HINT =
+  'כדי לשמור זמן עבודה לפי מתכון יש להריץ את מיגרציה 077 (supabase/migrations/077_recipe_labor_time.sql) ב-Supabase SQL Editor.';
 
 export const COST_COLUMNS =
   'id, שם, גודל, סוג_יעד, יעד_id, מתכון_id, חומרים_לפי_מתכון, עלות_חומרים_ידנית, זמן_עבודה_דקות, יחידות_בזמן_עבודה, עלות_עבודה_ידנית, הערות, סדר, תאריך_עדכון';

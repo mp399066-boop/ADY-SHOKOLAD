@@ -1,7 +1,7 @@
 // Server-only helpers for /api/costs routes.
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { CostRowInput } from '@/lib/product-costs-schema';
-import type { CostRawMaterial, CostRowMaterial, CostRowRecipe } from '@/lib/product-costs';
+import type { CostRawMaterial, CostRecipe, CostRowMaterial, CostRowRecipe } from '@/lib/product-costs';
 import { missingColumnMessage } from '@/lib/db-error';
 import { isMissingTable } from '@/lib/finance-expense-schema';
 import { fetchAllPages } from '@/lib/supabase/fetch-all';
@@ -42,7 +42,9 @@ export async function validateCostLinks(supabase: SupabaseClient, input: CostRow
     const { data } = await supabase.from(table).select('id').eq('id', input.יעד_id).maybeSingle();
     if (!data) return 'המוצר המקושר לא נמצא בקטלוג';
   }
-  const recipeIds = [...new Set([input.מתכון_id, ...(input.מתכונים ?? []).map(l => l.מתכון_id)].filter((id): id is string => !!id))];
+  const recipeIds = [...new Set([
+    input.מתכון_id, ...(input.מתכונים ?? []).map(l => l.מתכון_id), ...(input.זמני_מתכונים ?? []).map(l => l.מתכון_id),
+  ].filter((id): id is string => !!id))];
   if (recipeIds.length) {
     const { data } = await supabase.from('מתכונים').select('id').in('id', recipeIds);
     if ((data ?? []).length !== recipeIds.length) return 'המתכון המקושר לא נמצא';
@@ -183,3 +185,52 @@ export function isDuplicateName(error: { code?: string | null } | null | undefin
 }
 
 export const DUPLICATE_NAME_ERROR = 'כבר קיימת שורת עלות עם אותו שם ואותו גודל';
+
+const RECIPE_COLUMNS =
+  'id, שם_מתכון, כמות_תוצר, יחידת_תפוקה, production_target_type, production_target_id, רכיבי_מתכון(חומר_גלם_id, כמות_נדרשת, יחידת_מידה)';
+
+/**
+ * Recipes with their ingredients for cost calculation, and the batch work
+ * time (migration 077). Until that migration is run recipes have no time —
+ * labor then comes from the product's own time, as before.
+ */
+export async function loadCostRecipes(supabase: SupabaseClient): Promise<{
+  data: CostRecipe[];
+  laborReady: boolean;
+  error: { code?: string | null } | null;
+}> {
+  let laborReady = true;
+  const fetchRecipes = (columns: string) => supabase.from('מתכונים').select(columns).order('שם_מתכון');
+  let res = await fetchRecipes(`${RECIPE_COLUMNS}, זמן_עבודה_דקות`);
+  if (res.error && missingColumnMessage(res.error)) {
+    laborReady = false;
+    res = await fetchRecipes(RECIPE_COLUMNS);
+  }
+  if (res.error) return { data: [], laborReady, error: res.error };
+  type Ing = { חומר_גלם_id: string; כמות_נדרשת: unknown; יחידת_מידה: string };
+  type RecipeRow = Omit<CostRecipe, 'כמות_תוצר' | 'זמן_עבודה_דקות' | 'רכיבי_מתכון'> & {
+    כמות_תוצר: unknown; זמן_עבודה_דקות?: unknown; רכיבי_מתכון: Ing[] | null;
+  };
+  const data = ((res.data ?? []) as unknown as RecipeRow[]).map(r => ({
+    ...r,
+    כמות_תוצר: Number(r.כמות_תוצר) || 1,
+    זמן_עבודה_דקות: Number(r.זמן_עבודה_דקות) > 0 ? Number(r.זמן_עבודה_דקות) : null,
+    רכיבי_מתכון: (r.רכיבי_מתכון ?? []).map(i => ({ ...i, כמות_נדרשת: Number(i.כמות_נדרשת) || 0 })),
+  }));
+  return { data, laborReady, error: null };
+}
+
+/**
+ * Saves the batch work time of recipes (migration 077). The time belongs to
+ * the recipe, so it applies to every product that uses it. Returns 'missing'
+ * before the migration is run.
+ */
+export async function saveRecipeLaborTimes(
+  supabase: SupabaseClient, times: { מתכון_id: string; דקות: number | null }[],
+): Promise<'ok' | 'missing' | { code?: string | null }> {
+  for (const t of times) {
+    const { error } = await supabase.from('מתכונים').update({ זמן_עבודה_דקות: t.דקות }).eq('id', t.מתכון_id);
+    if (error) return missingColumnMessage(error) ? 'missing' : error;
+  }
+  return 'ok';
+}

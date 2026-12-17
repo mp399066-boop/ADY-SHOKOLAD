@@ -6,13 +6,13 @@ import { requireAdminUser, forbiddenResponse } from '@/lib/auth/requireAuthorize
 import { isMissingTable } from '@/lib/finance-expense-schema';
 import { missingColumnMessage } from '@/lib/db-error';
 import {
-  costRowInputSchema, COSTS_MIGRATION_HINT, RECIPE_LINKS_MIGRATION_HINT, MATERIAL_LINKS_MIGRATION_HINT,
+  costRowInputSchema, COSTS_MIGRATION_HINT, RECIPE_LINKS_MIGRATION_HINT, MATERIAL_LINKS_MIGRATION_HINT, RECIPE_LABOR_MIGRATION_HINT,
   COST_COLUMNS, normalizeCostRow,
 } from '@/lib/product-costs-schema';
 import {
   validateCostLinks, isDuplicateName, DUPLICATE_NAME_ERROR, loadCostRawMaterials,
   loadCostRecipeLinks, needsRecipeLinksTable, recipeLinksTableReady, saveCostRecipeLinks,
-  loadCostMaterialLinks, materialLinksTableReady, saveCostMaterialLinks,
+  loadCostMaterialLinks, materialLinksTableReady, loadCostRecipes, saveCostMaterialLinks, saveRecipeLaborTimes,
 } from '@/lib/product-costs-server';
 
 // GET  /api/costs → everything the /costs page needs to compute costs live:
@@ -35,9 +35,7 @@ export async function GET() {
 
   const [rowsRes, recipesRes, rawRes, productsRes, pfRes, rateRes, retailRes, linksRes, materialsRes] = await Promise.all([
     loadCostRows(supabase),
-    supabase.from('מתכונים')
-      .select('id, שם_מתכון, כמות_תוצר, יחידת_תפוקה, production_target_type, production_target_id, רכיבי_מתכון(חומר_גלם_id, כמות_נדרשת, יחידת_מידה)')
-      .order('שם_מתכון'),
+    loadCostRecipes(supabase),
     loadCostRawMaterials(supabase),
     supabase.from('מוצרים_למכירה').select('id, שם_מוצר, sku, מחיר, פעיל').order('שם_מוצר'),
     supabase.from('סוגי_פטיפורים').select('id, שם_פטיפור, פעיל').order('שם_פטיפור'),
@@ -69,18 +67,10 @@ export async function GET() {
     }));
   }
 
-  type Ing = { חומר_גלם_id: string; כמות_נדרשת: unknown; יחידת_מידה: string };
-  type RecipeRow = { id: string; שם_מתכון: string; כמות_תוצר: unknown; יחידת_תפוקה: string | null; production_target_type: string | null; production_target_id: string | null; רכיבי_מתכון: Ing[] | null };
   type ProductRow = { id: string; שם_מוצר: string; sku: string | null; מחיר: unknown; פעיל: boolean | null };
   type PetitFourRow = { id: string; שם_פטיפור: string; פעיל: boolean | null };
 
-  const recipes = ((recipesRes.data ?? []) as RecipeRow[]).map(r => ({
-    ...r,
-    כמות_תוצר: Number(r.כמות_תוצר) || 1,
-    רכיבי_מתכון: (r.רכיבי_מתכון ?? []).map(i => ({
-      ...i, כמות_נדרשת: Number(i.כמות_נדרשת) || 0,
-    })),
-  }));
+  const recipes = recipesRes.data;
   const rawMaterials = rawRes.data;
   // Sale price = the product's retail price-list row when it has one, else its
   // base price — the same order the new-order form resolves a private
@@ -103,7 +93,7 @@ export async function GET() {
   return NextResponse.json({
     rows, tableReady, hint: tableReady ? null : COSTS_MIGRATION_HINT,
     recipes, rawMaterials, vatFlagReady: rawRes.vatFlagReady, recipeLinksReady: linksRes.ready,
-    materialLinksReady: materialsRes.ready, catalog, hourlyRate,
+    materialLinksReady: materialsRes.ready, recipeLaborReady: recipesRes.laborReady, catalog, hourlyRate,
   });
 }
 
@@ -119,12 +109,21 @@ export async function POST(req: NextRequest) {
   const supabase = createAdminClient();
   const linkError = await validateCostLinks(supabase, parsed.data);
   if (linkError) return NextResponse.json({ error: linkError }, { status: 400 });
-  const { מתכונים: recipeLinks, חומרים: materialLinks, ...fields } = parsed.data;
+  const { מתכונים: recipeLinks, חומרים: materialLinks, זמני_מתכונים: recipeTimes, ...fields } = parsed.data;
   if (recipeLinks && await needsRecipeLinksTable(supabase, recipeLinks) && !(await recipeLinksTableReady(supabase))) {
     return NextResponse.json({ error: RECIPE_LINKS_MIGRATION_HINT }, { status: 400 });
   }
   if (materialLinks?.length && !(await materialLinksTableReady(supabase))) {
     return NextResponse.json({ error: MATERIAL_LINKS_MIGRATION_HINT }, { status: 400 });
+  }
+  // Recipe times first: before migration 077 nothing is saved and the hint is shown.
+  if (recipeTimes?.length) {
+    const savedTimes = await saveRecipeLaborTimes(supabase, recipeTimes);
+    if (savedTimes === 'missing') return NextResponse.json({ error: RECIPE_LABOR_MIGRATION_HINT }, { status: 400 });
+    if (savedTimes !== 'ok') {
+      console.error('[costs POST recipe times]', { code: savedTimes.code });
+      return NextResponse.json({ error: 'שמירת זמני העבודה של המתכונים נכשלה' }, { status: 500 });
+    }
   }
 
   // New rows go to the end of the list.
