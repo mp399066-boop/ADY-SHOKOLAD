@@ -5,9 +5,9 @@ import toast from 'react-hot-toast';
 import { Modal } from '@/components/ui/Modal';
 import { Button } from '@/components/ui/Button';
 import { useOptionList } from '@/hooks/useOptionList';
-import { NO_VAT_CATEGORIES } from '@/lib/finance';
+import { NO_VAT_CATEGORIES, round2 } from '@/lib/finance';
 import {
-  detectHeaderRow, guessMapping, parseRows, FIELD_LABELS,
+  amountsAreReversed, detectHeaderRow, guessMapping, parseRows, FIELD_LABELS,
   type FieldKey, type RawCell,
 } from '@/lib/finance-import-parse';
 import { fmtDate } from '@/lib/finance-export';
@@ -86,7 +86,10 @@ export default function ExpenseImportModal({ open, onClose, onImported }: {
 
   const ok = parsed.filter(r => r.ok);
   const bad = parsed.filter(r => !r.ok);
-  const total = ok.reduce((s, r) => s + r.data!.סכום, 0);
+  const credits = ok.filter(r => r.data!.סכום < 0);
+  const total = round2(ok.reduce((s, r) => s + r.data!.סכום, 0));
+  const creditsTotal = round2(credits.reduce((s, r) => s - r.data!.סכום, 0));
+  const reversed = useMemo(() => !!mapping && amountsAreReversed(grid.slice(headerRow + 1), mapping), [grid, headerRow, mapping]);
 
   async function doImport() {
     if (!ok.length) return;
@@ -172,6 +175,12 @@ export default function ExpenseImportModal({ open, onClose, onImported }: {
 
             <div className="flex flex-wrap gap-4 text-sm">
               <span style={{ color: C.green }}>✓ {ok.length} שורות תקינות · סה״כ {money(total)}</span>
+              {credits.length > 0 && (
+                <span style={{ color: C.sub }}>
+                  הוצאות {money(round2(total + creditsTotal))} פחות {credits.length} זיכויים {money(creditsTotal)}
+                </span>
+              )}
+              {reversed && <span style={{ color: C.amber }}>בקובץ ההוצאות רשומות במינוס — הן נקראו כהוצאות, וסכומים בפלוס כזיכויים</span>}
               {bad.length > 0 && <span style={{ color: C.red }}>✗ {bad.length} שורות ידולגו</span>}
             </div>
 
@@ -190,7 +199,9 @@ export default function ExpenseImportModal({ open, onClose, onImported }: {
                           <Td>{r.data!.שם_ספק ?? '—'}</Td>
                           <Td>{r.data!.קטגוריה}</Td>
                           <Td className="max-w-[220px] truncate">{r.data!.תיאור ?? ''}</Td>
-                          <Td className="tabular-nums">{money(r.data!.סכום)}</Td>
+                          <Td className="tabular-nums" style={r.data!.סכום < 0 ? { color: C.green } : undefined}>
+                            {money(r.data!.סכום)}{r.data!.סכום < 0 && ' (זיכוי)'}
+                          </Td>
                           <Td className="tabular-nums">{money(r.data!.מעמ)}</Td>
                           <Td>{r.data!.מספר_מסמך ?? ''}</Td>
                         </>
