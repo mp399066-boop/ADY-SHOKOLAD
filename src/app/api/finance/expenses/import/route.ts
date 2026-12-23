@@ -4,21 +4,31 @@ import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { createAdminClient } from '@/lib/supabase/server';
 import { requireAdminUser, forbiddenResponse } from '@/lib/auth/requireAuthorizedUser';
-import { round2 } from '@/lib/finance';
+import { checkRows } from '@/lib/finance-import-dedupe';
+import { fetchAllPages } from '@/lib/supabase/fetch-all';
 import { expenseInputSchema, isMissingTable, isCreditConstraintError, CREDIT_MIGRATION_HINT, EXPENSES_MIGRATION_HINT } from '@/lib/finance-expense-schema';
 
-// POST /api/finance/expenses/import  { rows: ExpenseInput[] }
+// POST /api/finance/expenses/import  { rows: ExpenseInput[], dryRun?, force?: number[] }
 // Bulk insert of expenses parsed (client-side) from a bookkeeping export.
-// Idempotent: a row whose (תאריך, סכום, שם_ספק, מספר_מסמך) already exists —
-// in the DB or earlier in the same file — is skipped, so importing the same
-// file twice never doubles the expenses.
+//   dryRun=true → writes nothing; returns the status of every row (new / already
+//                 saved / repeated in the file / invalid) for the preview.
+//   otherwise   → inserts the new rows. A duplicate (same תאריך, סכום, שם_ספק,
+//                 מספר_מסמך) is skipped unless its index is listed in "force" —
+//                 the user ticked it in the preview.
 
 const MAX_ROWS = 5000;
-const bodySchema = z.object({ rows: z.array(z.unknown()).min(1, 'אין שורות לייבוא').max(MAX_ROWS, `ניתן לייבא עד ${MAX_ROWS} שורות בכל פעם`) });
+const bodySchema = z.object({
+  rows: z.array(z.unknown()).min(1, 'אין שורות לייבוא').max(MAX_ROWS, `ניתן לייבא עד ${MAX_ROWS} שורות בכל פעם`),
+  dryRun: z.boolean().optional(),
+  force: z.array(z.number().int().min(0).max(MAX_ROWS - 1)).max(MAX_ROWS).optional(),
+});
+
+interface SavedExpense {
+  id: string; תאריך: string; סכום: number; שם_ספק: string | null; מספר_מסמך: string | null;
+  תיאור: string | null; קטגוריה: string; מקור: string | null; תאריך_יצירה: string | null;
+}
 
 const norm = (s: string | null | undefined) => (s ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
-const dedupeKey = (r: { תאריך: string; סכום: number | string; שם_ספק: string | null; מספר_מסמך: string | null }) =>
-  [r.תאריך, round2(Number(r.סכום)).toFixed(2), norm(r.שם_ספק), norm(r.מספר_מסמך)].join('|');
 
 export async function POST(req: NextRequest) {
   const auth = await requireAdminUser();
@@ -30,37 +40,52 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: outer.error.issues[0]?.message ?? 'נתונים לא תקינים' }, { status: 400 });
   }
 
+  const { dryRun = false } = outer.data;
+  const force = new Set(outer.data.force ?? []);
   const valid: z.infer<typeof expenseInputSchema>[] = [];
+  const validIndex: number[] = []; // position of each valid row in the request
   const invalid: { row: number; error: string }[] = [];
   outer.data.rows.forEach((raw, i) => {
     const p = expenseInputSchema.safeParse(raw);
-    if (p.success) valid.push({ ...p.data, ספק_id: null }); // imports never trust a client-sent supplier id
+    if (p.success) {
+      valid.push({ ...p.data, ספק_id: null }); // imports never trust a client-sent supplier id
+      validIndex.push(i);
+    }
     else invalid.push({ row: i + 1, error: p.error.issues[0]?.message ?? 'שורה לא תקינה' });
   });
-  if (valid.length === 0) {
+  if (valid.length === 0 && !dryRun) {
     return NextResponse.json({ error: 'לא נמצאו שורות תקינות לייבוא', invalid }, { status: 400 });
   }
 
   const supabase = createAdminClient();
 
-  // Existing rows in the date span of the file, for de-duplication.
-  const dates = valid.map(r => r.תאריך).sort();
-  const existing = new Set<string>();
-  for (let offset = 0; offset < 200_000; offset += 1000) {
-    const { data, error } = await supabase
+  // Saved expenses in the date span of the file, to find duplicates.
+  let saved: SavedExpense[] = [];
+  if (valid.length) {
+    const dates = valid.map(r => r.תאריך).sort();
+    const { data, error } = await fetchAllPages<SavedExpense>((from, to) => supabase
       .from('הוצאות')
-      .select('תאריך, סכום, שם_ספק, מספר_מסמך')
+      .select('id, תאריך, סכום, שם_ספק, מספר_מסמך, תיאור, קטגוריה, מקור, תאריך_יצירה')
       .gte('תאריך', dates[0])
       .lte('תאריך', dates[dates.length - 1])
       .order('id', { ascending: true })
-      .range(offset, offset + 999);
+      .range(from, to), 200_000);
     if (error) {
       if (isMissingTable(error)) return NextResponse.json({ error: EXPENSES_MIGRATION_HINT }, { status: 400 });
       console.error('[finance/expenses/import] dedupe read failed', { code: error.code });
-      return NextResponse.json({ error: 'הייבוא נכשל' }, { status: 500 });
+      return NextResponse.json({ error: dryRun ? 'בדיקת הכפילויות נכשלה' : 'הייבוא נכשל' }, { status: 500 });
     }
-    for (const r of data ?? []) existing.add(dedupeKey(r as never));
-    if ((data ?? []).length < 1000) break;
+    saved = data;
+  }
+  const checks = checkRows(valid, saved);
+
+  if (dryRun) {
+    const result: Record<string, unknown>[] = outer.data.rows.map(() => ({ status: 'invalid' }));
+    for (const x of invalid) result[x.row - 1] = { status: 'invalid', error: x.error };
+    checks.forEach((ch, i) => {
+      result[validIndex[i]] = ch.status === 'repeat' ? { status: 'repeat', of: validIndex[ch.of] } : ch;
+    });
+    return NextResponse.json({ checks: result });
   }
 
   // Match supplier names to supplier cards (exact, case/space-insensitive).
@@ -70,10 +95,9 @@ export async function POST(req: NextRequest) {
 
   const toInsert: Record<string, unknown>[] = [];
   let duplicates = 0;
-  for (const r of valid) {
-    const key = dedupeKey(r);
-    if (existing.has(key)) { duplicates++; continue; }
-    existing.add(key);
+  for (let i = 0; i < valid.length; i++) {
+    const r = valid[i];
+    if (checks[i].status !== 'new' && !force.has(validIndex[i])) { duplicates++; continue; }
     toInsert.push({
       ...r,
       ספק_id: r.שם_ספק ? supplierByName.get(norm(r.שם_ספק)) ?? null : null,
