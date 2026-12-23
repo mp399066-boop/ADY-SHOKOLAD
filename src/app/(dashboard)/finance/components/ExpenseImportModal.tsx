@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import toast from 'react-hot-toast';
 import { Modal } from '@/components/ui/Modal';
 import { Button } from '@/components/ui/Button';
@@ -15,6 +15,16 @@ import { C, money, Th, Td, THEAD_STYLE } from './shared';
 
 const selectCls = 'w-full px-2 py-1.5 text-sm rounded-lg border border-[#E8DED2] bg-white focus:outline-none focus:border-[#C9A46A]';
 const FIELDS: FieldKey[] = ['date', 'amount', 'payee', 'category', 'description', 'vat', 'net', 'docNumber'];
+
+const PAGE = 300;
+
+/** What the server found about one row (same order as the valid rows). */
+type RowCheck =
+  | { status: 'new' }
+  | { status: 'exists'; existing: { תיאור: string | null; קטגוריה: string; מקור: string | null; תאריך_יצירה: string | null } }
+  | { status: 'repeat'; of: number }
+  | { status: 'invalid'; error?: string };
+type Filter = 'all' | 'new' | 'dup';
 
 /** Reads xlsx/xls/csv into a grid of raw cells (first sheet). */
 async function readGrid(file: File): Promise<RawCell[][]> {
@@ -52,6 +62,13 @@ export default function ExpenseImportModal({ open, onClose, onImported }: {
   const [defaultCategory, setDefaultCategory] = useState('ספקים וחומרי גלם');
   const [assumeVat, setAssumeVat] = useState(true);
   const [importing, setImporting] = useState(false);
+  const [checks, setChecks] = useState<RowCheck[] | null>(null); // null = not checked yet
+  const [checkError, setCheckError] = useState('');
+  const [recheck, setRecheck] = useState(0);
+  /** The user's own ticks, by index in `ok`. Without one: new = in, duplicate = out. */
+  const [choice, setChoice] = useState<Record<number, boolean>>({});
+  const [filter, setFilter] = useState<Filter>('all');
+  const [limit, setLimit] = useState(PAGE);
 
   function reset() {
     setFileName(''); setGrid([]); setHeaderRow(0); setMapping(null);
@@ -84,21 +101,63 @@ export default function ExpenseImportModal({ open, onClose, onImported }: {
     });
   }, [grid, headerRow, mapping, defaultCategory, assumeVat]);
 
-  const ok = parsed.filter(r => r.ok);
+  const ok = useMemo(() => parsed.filter(r => r.ok), [parsed]);
   const bad = parsed.filter(r => !r.ok);
   const credits = ok.filter(r => r.data!.סכום < 0);
   const total = round2(ok.reduce((s, r) => s + r.data!.סכום, 0));
   const creditsTotal = round2(credits.reduce((s, r) => s - r.data!.סכום, 0));
   const reversed = useMemo(() => !!mapping && amountsAreReversed(grid.slice(headerRow + 1), mapping), [grid, headerRow, mapping]);
 
+  // Ask the server which rows are already saved / repeated (writes nothing).
+  useEffect(() => {
+    setChecks(null); setCheckError(''); setChoice({}); setFilter('all'); setLimit(PAGE);
+    if (!open || !ok.length) return;
+    const ctrl = new AbortController();
+    const timer = setTimeout(async () => {
+      try {
+        const res = await fetch('/api/finance/expenses/import', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ rows: ok.map(r => r.data), dryRun: true }),
+          signal: ctrl.signal,
+        });
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok || !Array.isArray(json.checks)) throw new Error(json.error || 'בדיקת הכפילויות נכשלה');
+        if (!ctrl.signal.aborted) setChecks(json.checks);
+      } catch (e) {
+        if (!ctrl.signal.aborted) setCheckError(e instanceof Error ? e.message : 'בדיקת הכפילויות נכשלה');
+      }
+    }, 300);
+    return () => { clearTimeout(timer); ctrl.abort(); };
+  }, [ok, open, recheck]);
+
+  const isDup = (i: number) => checks?.[i]?.status === 'exists' || checks?.[i]?.status === 'repeat';
+  const isIn = (i: number) => !!checks?.[i] && checks[i].status !== 'invalid' && (choice[i] ?? checks[i].status === 'new');
+  const dupIdx = ok.map((_, i) => i).filter(isDup);
+  const chosen = ok.map((_, i) => i).filter(isIn);
+  const chosenTotal = round2(chosen.reduce((s, i) => s + ok[i].data!.סכום, 0));
+  const count = (st: RowCheck['status']) => checks?.filter(x => x.status === st).length ?? 0;
+  const setMany = (idx: number[], value: boolean) =>
+    setChoice(prev => ({ ...prev, ...Object.fromEntries(idx.map(i => [i, value])) }));
+
+  // Table rows: every parsed row with its index in `ok` (-1 = unreadable row).
+  let n = 0;
+  const visible = parsed
+    .map(r => ({ r, i: r.ok ? n++ : -1 }))
+    .filter(({ i }) => filter === 'all' || (i >= 0 && (filter === 'dup' ? isDup(i) : checks?.[i]?.status === 'new')));
+
   async function doImport() {
-    if (!ok.length) return;
+    if (!checks || !chosen.length) return;
     setImporting(true);
     try {
       const res = await fetch('/api/finance/expenses/import', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ rows: ok.map(r => r.data) }),
+        body: JSON.stringify({
+          rows: chosen.map(i => ok[i].data),
+          // Duplicates the user ticked on purpose.
+          force: chosen.flatMap((i, pos) => (isDup(i) ? [pos] : [])),
+        }),
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error || 'הייבוא נכשל');
@@ -108,6 +167,7 @@ export default function ExpenseImportModal({ open, onClose, onImported }: {
       onClose();
     } catch (e) {
       toast.error(e instanceof Error ? e.message : 'הייבוא נכשל');
+      setRecheck(k => k + 1); // part of the file may already be saved — check again before a retry
     } finally {
       setImporting(false);
     }
@@ -123,7 +183,7 @@ export default function ExpenseImportModal({ open, onClose, onImported }: {
       <div className="space-y-4">
         <div className="text-sm space-y-1" style={{ color: C.sub }}>
           <p>מעלים קובץ Excel או CSV שמייצאים מהנהלת החשבונות (כרטסת ספקים / דוח הוצאות). המערכת מזהה את העמודות לבד — אפשר לתקן את ההתאמה למטה לפני הייבוא.</p>
-          <p>ייבוא חוזר של אותו קובץ לא יכפיל הוצאות — שורה עם אותו תאריך, סכום, ספק ומס׳ מסמך מדולגת.</p>
+          <p>ייבוא חוזר של אותו קובץ לא יכפיל הוצאות — שורה עם אותו תאריך, סכום, ספק ומס׳ מסמך מסומנת ככפולה ולא נכנסת, אלא אם מסמנים אותה.</p>
         </div>
 
         <label className="flex items-center justify-center gap-2 rounded-xl px-4 py-5 cursor-pointer text-sm"
@@ -184,36 +244,82 @@ export default function ExpenseImportModal({ open, onClose, onImported }: {
               {bad.length > 0 && <span style={{ color: C.red }}>✗ {bad.length} שורות ידולגו</span>}
             </div>
 
+            {ok.length > 0 && !checks && !checkError && <p className="text-sm" style={{ color: C.sub }}>בודק מה כבר קיים במערכת…</p>}
+            {checkError && (
+              <div className="flex flex-wrap items-center gap-3 text-sm" style={{ color: C.red }}>
+                <span>{checkError}</span>
+                <Button variant="outline" size="sm" onClick={() => setRecheck(k => k + 1)}>בדיקה חוזרת</Button>
+              </div>
+            )}
+            {checks && (
+              <div className="rounded-xl px-4 py-3 space-y-2 text-sm" style={{ border: `1px solid ${C.border}`, backgroundColor: dupIdx.length ? C.amberBg : C.soft }}>
+                <div className="flex flex-wrap items-center gap-2">
+                  {([['all', 'הכל', parsed.length], ['new', 'חדשות', count('new')], ['dup', 'כפולות', dupIdx.length]] as [Filter, string, number][]).map(([k, label, num]) => (
+                    <button key={k} type="button" aria-pressed={filter === k} onClick={() => { setFilter(k); setLimit(PAGE); }}
+                      className="px-3 py-1 rounded-lg text-xs font-medium"
+                      style={{ border: `1px solid ${C.border}`, backgroundColor: filter === k ? C.choc : '#fff', color: filter === k ? '#FBF0E4' : C.text }}>
+                      {label} ({num})
+                    </button>
+                  ))}
+                  {dupIdx.length > 0 && (
+                    <>
+                      <button type="button" className="text-xs underline" style={{ color: C.brand }} onClick={() => setMany(dupIdx, true)}>להכניס את כל הכפולות</button>
+                      <button type="button" className="text-xs underline" style={{ color: C.brand }} onClick={() => setMany(dupIdx, false)}>לדלג על כל הכפולות</button>
+                    </>
+                  )}
+                </div>
+                {dupIdx.length > 0 && (
+                  <p style={{ color: C.amber }}>
+                    {count('exists')} שורות כבר קיימות במערכת · {count('repeat')} שורות חוזרות בתוך הקובץ. הן לא ייכנסו, אלא אם מסמנים אותן.
+                  </p>
+                )}
+                <p style={{ color: C.text }}>ייכנסו <b>{chosen.length}</b> שורות · סה״כ <b>{money(chosenTotal)}</b></p>
+              </div>
+            )}
+
             <div className="rounded-xl overflow-auto" style={{ border: `1px solid ${C.border}`, maxHeight: '38vh' }}>
               <table className="w-full">
                 <thead className="sticky top-0" style={THEAD_STYLE}>
-                  <tr><Th>שורה</Th><Th>תאריך</Th><Th>ספק / שם</Th><Th>קטגוריה</Th><Th>תיאור</Th><Th>סכום</Th><Th>מע״מ</Th><Th>מס׳ מסמך</Th></tr>
+                  <tr><Th>להכניס</Th><Th>שורה</Th><Th>מצב</Th><Th>תאריך</Th><Th>ספק / שם</Th><Th>קטגוריה</Th><Th>תיאור</Th><Th>סכום</Th><Th>מע״מ</Th><Th>מס׳ מסמך</Th></tr>
                 </thead>
                 <tbody>
-                  {parsed.slice(0, 300).map(r => (
-                    <tr key={r.line} style={{ borderTop: `1px solid ${C.border}`, backgroundColor: r.ok ? undefined : C.redBg }}>
-                      <Td style={{ color: C.faint }}>{r.line}</Td>
-                      {r.ok ? (
-                        <>
-                          <Td>{fmtDate(r.data!.תאריך)}</Td>
-                          <Td>{r.data!.שם_ספק ?? '—'}</Td>
-                          <Td>{r.data!.קטגוריה}</Td>
-                          <Td className="max-w-[220px] truncate">{r.data!.תיאור ?? ''}</Td>
-                          <Td className="tabular-nums" style={r.data!.סכום < 0 ? { color: C.green } : undefined}>
-                            {money(r.data!.סכום)}{r.data!.סכום < 0 && ' (זיכוי)'}
-                          </Td>
-                          <Td className="tabular-nums">{money(r.data!.מעמ)}</Td>
-                          <Td>{r.data!.מספר_מסמך ?? ''}</Td>
-                        </>
-                      ) : (
-                        <td colSpan={7} className="px-3 py-2 text-xs" style={{ color: C.red }}>{r.error}</td>
-                      )}
-                    </tr>
-                  ))}
+                  {visible.slice(0, limit).map(({ r, i }) => {
+                    const ch = i >= 0 ? checks?.[i] : undefined;
+                    return (
+                      <tr key={r.line} style={{ borderTop: `1px solid ${C.border}`, backgroundColor: !r.ok || ch?.status === 'invalid' ? C.redBg : isDup(i) ? C.amberBg : undefined }}>
+                        <Td>
+                          {r.ok && (
+                            <input type="checkbox" className="w-4 h-4" aria-label={`להכניס את שורה ${r.line}`}
+                              checked={isIn(i)} disabled={!ch || ch.status === 'invalid' || importing}
+                              onChange={e => setMany([i], e.target.checked)} />
+                          )}
+                        </Td>
+                        <Td style={{ color: C.faint }}>{r.line}</Td>
+                        {r.ok ? (
+                          <>
+                            <Td><CheckNote check={ch} lineOf={x => ok[x]?.line} /></Td>
+                            <Td>{fmtDate(r.data!.תאריך)}</Td>
+                            <Td>{r.data!.שם_ספק ?? '—'}</Td>
+                            <Td>{r.data!.קטגוריה}</Td>
+                            <Td className="max-w-[220px] truncate">{r.data!.תיאור ?? ''}</Td>
+                            <Td className="tabular-nums" style={r.data!.סכום < 0 ? { color: C.green } : undefined}>
+                              {money(r.data!.סכום)}{r.data!.סכום < 0 && ' (זיכוי)'}
+                            </Td>
+                            <Td className="tabular-nums">{money(r.data!.מעמ)}</Td>
+                            <Td>{r.data!.מספר_מסמך ?? ''}</Td>
+                          </>
+                        ) : (
+                          <td colSpan={8} className="px-3 py-2 text-xs" style={{ color: C.red }}>{r.error}</td>
+                        )}
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
-              {parsed.length > 300 && (
-                <p className="text-xs p-2" style={{ color: C.faint }}>מוצגות 300 השורות הראשונות — כל {ok.length} השורות התקינות ייובאו.</p>
+              {visible.length > limit && (
+                <button type="button" className="w-full text-xs p-2 underline" style={{ color: C.brand }} onClick={() => setLimit(l => l + PAGE)}>
+                  מוצגות {limit} מתוך {visible.length} שורות — להציג עוד
+                </button>
               )}
             </div>
           </>
@@ -221,9 +327,31 @@ export default function ExpenseImportModal({ open, onClose, onImported }: {
 
         <div className="flex justify-end gap-2">
           <Button variant="outline" onClick={() => { reset(); onClose(); }}>ביטול</Button>
-          <Button onClick={doImport} loading={importing} disabled={!ok.length}>ייבוא {ok.length ? `${ok.length} הוצאות` : ''}</Button>
+          <Button onClick={doImport} loading={importing} disabled={!checks || !chosen.length}>ייבוא {chosen.length ? `${chosen.length} הוצאות` : ''}</Button>
         </div>
       </div>
     </Modal>
+  );
+}
+
+/** The status of one row; for a saved expense — what is already in the system. */
+function CheckNote({ check, lineOf }: { check: RowCheck | undefined; lineOf: (i: number) => number | undefined }) {
+  if (!check) return <span style={{ color: C.faint }}>…</span>;
+  if (check.status === 'new') return <span style={{ color: C.green }}>חדשה</span>;
+  if (check.status === 'invalid') return <span style={{ color: C.red }}>{check.error ?? 'שורה לא תקינה'}</span>;
+  if (check.status === 'repeat') return <span style={{ color: C.amber }}>כפולה בקובץ — זהה לשורה {lineOf(check.of)}</span>;
+  const e = check.existing;
+  return (
+    <div style={{ color: C.amber }}>
+      כבר קיימת במערכת
+      <div className="text-xs whitespace-normal min-w-[180px]" style={{ color: C.sub }}>
+        {[
+          e.תאריך_יצירה && `נרשמה ב-${fmtDate(e.תאריך_יצירה.slice(0, 10))}`,
+          e.מקור && `מקור: ${e.מקור}`,
+          e.קטגוריה,
+          e.תיאור,
+        ].filter(Boolean).join(' · ')}
+      </div>
+    </div>
   );
 }
