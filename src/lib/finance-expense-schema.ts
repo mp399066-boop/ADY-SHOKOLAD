@@ -10,7 +10,8 @@ const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'תאריך לא תקי�
 const optText = (max: number) =>
   z.string().trim().max(max).optional().nullable().transform(v => (v ? v : null));
 
-const money = z.coerce.number().finite().min(0, 'סכום לא יכול להיות שלילי').max(100_000_000).transform(round2);
+// Negative = supplier credit (זיכוי), migration 078.
+const money = z.coerce.number().finite().min(-100_000_000).max(100_000_000).transform(round2);
 
 export const expenseInputSchema = z.object({
   תאריך:       isoDate,
@@ -18,7 +19,7 @@ export const expenseInputSchema = z.object({
   שם_ספק:      optText(200),
   קטגוריה:     z.string().trim().min(1, 'קטגוריה היא שדה חובה').max(100),
   תיאור:       optText(500),
-  סכום:        money.refine(n => n > 0, 'סכום חייב להיות גדול מ-0'),
+  סכום:        money.refine(n => n !== 0, 'סכום לא יכול להיות 0'),
   מעמ:         money.default(0),
   מספר_מסמך:   optText(100),
   אמצעי_תשלום: optText(100),
@@ -27,7 +28,7 @@ export const expenseInputSchema = z.object({
   השקעה_לטווח_ארוך: z.boolean().optional(),
   // Migration 065. Sent only once the column exists (see GET boxReady).
   קופה: z.enum(EXPENSE_BOXES, { message: 'קופה לא תקינה' }).optional(),
-}).refine(e => e.מעמ <= e.סכום, { message: 'המע"מ לא יכול להיות גדול מהסכום', path: ['מעמ'] });
+}).refine(e => e.מעמ === 0 || (Math.sign(e.מעמ) === Math.sign(e.סכום) && Math.abs(e.מעמ) <= Math.abs(e.סכום)), { message: 'המע"מ לא יכול להיות גדול מהסכום', path: ['מעמ'] });
 
 export type ExpenseInput = z.infer<typeof expenseInputSchema>;
 
@@ -39,6 +40,15 @@ export function isMissingTable(error: { code?: string | null; message?: string |
   if (!error) return false;
   return error.code === '42P01' || error.code === 'PGRST205' ||
     /could not find the table|relation .* does not exist/i.test(error.message ?? '');
+}
+
+export const CREDIT_MIGRATION_HINT =
+  'כדי לקלוט זיכויים (סכומים במינוס) — יש להריץ את מיגרציה 078 (supabase/migrations/078_expense_credits.sql) ב-Supabase SQL Editor.';
+
+/** True when the DB still refuses negative amounts (migration 078 not run yet). */
+export function isCreditConstraintError(error: { code?: string | null; message?: string | null } | null | undefined): boolean {
+  if (!error) return false;
+  return error.code === '23514' && /סכום_check|מעמ_check|מעמ_לא_גדול/.test(error.message ?? '');
 }
 
 export const HOME_BOX_MIGRATION_HINT =

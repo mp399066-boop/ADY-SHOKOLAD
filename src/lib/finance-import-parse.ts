@@ -96,17 +96,21 @@ export function parseDateCell(v: RawCell): string | null {
   return null;
 }
 
+/** round2 that treats ±n the same way (and never returns -0). */
+const signedRound = (n: number) => (n < 0 ? -round2(-n) : round2(n)) || 0;
+
 /**
  * Parses an amount cell: strips ₪ / commas / spaces, handles "(123)" and
- * trailing minus. Expenses are stored positive, so the sign is dropped.
+ * trailing minus. The sign is kept: a negative amount is a supplier credit
+ * (זיכוי) and must reduce the total, not add to it.
  */
 export function parseAmountCell(v: RawCell): number | null {
   if (v == null || v === '') return null;
-  if (typeof v === 'number') return Number.isFinite(v) ? round2(Math.abs(v)) : null;
-  let s = String(v).trim().replace(/[₪\s]|ש"ח|ש״ח|NIS|ILS/gi, '').replace(/,/g, '');
-  s = s.replace(/^\((.*)\)$/, '$1').replace(/^(.*)-$/, '$1');
+  if (typeof v === 'number') return Number.isFinite(v) ? signedRound(v) : null;
+  let s = String(v).replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '').replace(/[\u2212\u2013]/g, '-').trim().replace(/[₪\s]|ש"ח|ש״ח|NIS|ILS/gi, '').replace(/,/g, '');
+  s = s.replace(/^\((\d.*)\)$/, '-$1').replace(/^(\d.*)-$/, '-$1');
   if (!/^-?\d+(\.\d+)?$/.test(s)) return null;
-  return round2(Math.abs(Number(s)));
+  return signedRound(Number(s));
 }
 
 const cellText = (v: RawCell) => (v == null ? '' : String(v).trim());
@@ -135,9 +139,29 @@ export interface ParsedExpenseRow {
   };
 }
 
+/**
+ * Some exports (bank statements, card reports) write every expense with a
+ * minus. When the dated rows add up to a negative total, the file's sign is
+ * reversed: minus = expense, plus = credit.
+ */
+export function amountsAreReversed(dataRows: RawCell[][], mp: Record<FieldKey, number>): boolean {
+  let sum = 0;
+  for (const row of dataRows) {
+    if (!row || mp.date < 0 || !parseDateCell(row[mp.date])) continue;
+    sum += (mp.amount >= 0 ? parseAmountCell(row[mp.amount]) : null)
+      ?? (mp.net >= 0 ? parseAmountCell(row[mp.net]) : null) ?? 0;
+  }
+  return round2(sum) < 0;
+}
+
 export function parseRows(dataRows: RawCell[][], firstLine: number, opts: ImportOptions): ParsedExpenseRow[] {
   const { mapping: mp } = opts;
   const get = (row: RawCell[], f: FieldKey) => (mp[f] >= 0 ? row[mp[f]] : null);
+  const flip = amountsAreReversed(dataRows, mp);
+  const signed = (v: RawCell) => {
+    const n = parseAmountCell(v);
+    return n != null && flip ? -n || 0 : n;
+  };
   const out: ParsedExpenseRow[] = [];
 
   dataRows.forEach((row, i) => {
@@ -145,29 +169,32 @@ export function parseRows(dataRows: RawCell[][], firstLine: number, opts: Import
     if (!row || row.every(c => cellText(c) === '')) return; // blank line
 
     const date = parseDateCell(get(row, 'date'));
-    let amount = parseAmountCell(get(row, 'amount'));
-    const vatCell = parseAmountCell(get(row, 'vat'));
-    const netCell = parseAmountCell(get(row, 'net'));
+    let amount = signed(get(row, 'amount'));
+    const vatCell = signed(get(row, 'vat'));
+    const netCell = signed(get(row, 'net'));
 
     // Gross may be missing when the file only has net + VAT.
-    if (amount == null && netCell != null) amount = round2(netCell + (vatCell ?? 0));
+    if (amount == null && netCell != null) amount = signedRound(netCell + (vatCell ?? 0));
 
     if (!date) {
       out.push({ line, ok: false, error: 'תאריך חסר או לא תקין' });
       return;
     }
-    if (amount == null || amount <= 0) {
+    if (amount == null || amount === 0) {
       out.push({ line, ok: false, error: 'סכום חסר או אפס' });
       return;
     }
 
     const category = cellText(get(row, 'category')) || opts.defaultCategory;
+    // VAT is worked out on the absolute amount, then takes the amount's sign.
+    const absAmount = Math.abs(amount);
     let vat: number;
-    if (vatCell != null) vat = vatCell;
-    else if (netCell != null) vat = round2(Math.max(0, amount - netCell));
+    if (vatCell != null) vat = Math.abs(vatCell);
+    else if (netCell != null) vat = round2(Math.max(0, absAmount - Math.abs(netCell)));
     else if (opts.noVatCategories.has(category)) vat = 0;
-    else vat = opts.assumeVatIncluded ? vatFromGross(amount) : 0;
-    if (vat > amount) vat = 0;
+    else vat = opts.assumeVatIncluded ? vatFromGross(absAmount) : 0;
+    if (vat > absAmount) vat = 0;
+    if (amount < 0 && vat > 0) vat = -vat;
 
     out.push({
       line,

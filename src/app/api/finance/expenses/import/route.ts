@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { createAdminClient } from '@/lib/supabase/server';
 import { requireAdminUser, forbiddenResponse } from '@/lib/auth/requireAuthorizedUser';
 import { round2 } from '@/lib/finance';
-import { expenseInputSchema, isMissingTable, EXPENSES_MIGRATION_HINT } from '@/lib/finance-expense-schema';
+import { expenseInputSchema, isMissingTable, isCreditConstraintError, CREDIT_MIGRATION_HINT, EXPENSES_MIGRATION_HINT } from '@/lib/finance-expense-schema';
 
 // POST /api/finance/expenses/import  { rows: ExpenseInput[] }
 // Bulk insert of expenses parsed (client-side) from a bookkeeping export.
@@ -82,9 +82,14 @@ export async function POST(req: NextRequest) {
     });
   }
 
+  // Credits first: if migration 078 is missing, the very first batch is refused
+  // and nothing is written (never expenses without their credits).
+  toInsert.sort((a, b) => Number(a['סכום']) - Number(b['סכום']));
+
   for (let i = 0; i < toInsert.length; i += 500) {
     const { error } = await supabase.from('הוצאות').insert(toInsert.slice(i, i + 500));
     if (error) {
+      if (isCreditConstraintError(error)) return NextResponse.json({ error: CREDIT_MIGRATION_HINT }, { status: 400 });
       console.error('[finance/expenses/import] insert failed', { code: error.code, batchStart: i });
       return NextResponse.json({
         error: `הייבוא נעצר אחרי ${i} שורות עקב שגיאה. ניתן לייבא שוב את אותו קובץ — שורות שכבר נקלטו ידולגו.`,

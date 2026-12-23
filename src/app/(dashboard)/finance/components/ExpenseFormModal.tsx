@@ -64,7 +64,7 @@ export default function ExpenseFormModal({ open, initial, suppliers, longTermRea
     else if (vat === 0) setVatMode('none');
     else if (Math.abs(vat - vatFromGross(amt)) < 0.02) setVatMode('included');
     else setVatMode('manual');
-    setVatManual(vat ? String(vat) : '');
+    setVatManual(vat ? String(Math.abs(vat)) : '');
     setDocNumber(i.מספר_מסמך ?? '');
     setPaymentMethod(i.אמצעי_תשלום ?? '');
     setNotes(i.הערות ?? '');
@@ -73,7 +73,7 @@ export default function ExpenseFormModal({ open, initial, suppliers, longTermRea
   }, [open, initial, defaultBox]);
 
   const amountNum = Number(amount) || 0;
-  const vat = vatMode === 'none' ? 0 : vatMode === 'included' ? vatFromGross(amountNum) : round2(Number(vatManual) || 0);
+  const vat = vatMode === 'none' ? 0 : vatMode === 'included' ? vatFromGross(amountNum) : round2(Math.abs(Number(vatManual) || 0) * (amountNum < 0 ? -1 : 1)) || 0;
 
   function onCategoryChange(v: string) {
     setCategory(v);
@@ -83,8 +83,8 @@ export default function ExpenseFormModal({ open, initial, suppliers, longTermRea
   async function save() {
     if (!date) return toast.error('יש לבחור תאריך');
     if (!category) return toast.error('יש לבחור קטגוריה');
-    if (!(amountNum > 0)) return toast.error('יש להזין סכום');
-    if (vat > amountNum) return toast.error('המע״מ לא יכול להיות גדול מהסכום');
+    if (amountNum === 0) return toast.error('יש להזין סכום');
+    if (Math.abs(vat) > Math.abs(amountNum)) return toast.error('המע״מ לא יכול להיות גדול מהסכום');
     setSaving(true);
     try {
       const body = {
@@ -142,7 +142,7 @@ export default function ExpenseFormModal({ open, initial, suppliers, longTermRea
         <div className="sm:col-span-2">
           <Input label="תיאור" value={description} onChange={e => setDescription(e.target.value)} placeholder="למשל: שוקולד בלגי 10 ק״ג / משכורת ספטמבר" />
         </div>
-        <Input label="סכום ששולם (₪)" type="number" inputMode="decimal" min="0" step="0.01" required value={amount} onChange={e => setAmount(e.target.value)} />
+        <Input label="סכום ששולם (₪) — זיכוי במינוס" type="number" step="0.01" required value={amount} onChange={e => setAmount(e.target.value)} />
         <div className="space-y-1">
           <label className="block text-xs font-medium" style={{ color: C.sub }}>מע״מ</label>
           <select className={selectCls} value={vatMode} onChange={e => setVatMode(e.target.value as VatMode)}>
