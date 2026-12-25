@@ -151,7 +151,7 @@ export function orderBasisDate(o: FinanceOrder, basis: DateBasis): string | null
 //   pocket + shippingNet + vat = grossTotal   (what customers paid)
 
 export interface IncomeMoney {
-  /** נכנס לכיס — without delivery, before VAT. */
+  /** מחזור — without delivery, before VAT. */
   pocket: number;
   /** Without delivery, VAT included — products as the customer paid them. */
   pocketGross: number;
@@ -169,7 +169,7 @@ export interface IncomeMoney {
 export type IncomeMoneyKey = keyof IncomeMoney;
 
 export const INCOME_COLUMNS: { key: IncomeMoneyKey; label: string; short: string }[] = [
-  { key: 'pocket',        label: 'נכנס לכיס — ללא משלוח, לפני מע״מ',  short: 'ללא משלוח לפני מע״מ (לכיס)' },
+  { key: 'pocket',        label: 'מחזור — ללא משלוח, לפני מע״מ',      short: 'מחזור (ללא משלוח, לפני מע״מ)' },
   { key: 'pocketGross',   label: 'ללא משלוח — כולל מע״מ',             short: 'ללא משלוח כולל מע״מ' },
   { key: 'shippingNet',   label: 'דמי משלוח — לפני מע״מ',             short: 'משלוח לפני מע״מ' },
   { key: 'shippingGross', label: 'דמי משלוח — כולל מע״מ',             short: 'משלוח כולל מע״מ' },
@@ -304,7 +304,7 @@ export const SALARY_CATEGORY = 'משכורות ועובדים';
 
 // Category names live in the managed list "expense_categories" (src/lib/option-lists.ts).
 /** Categories that by nature carry no deductible VAT. */
-export const NO_VAT_CATEGORIES = new Set(['משכורות ועובדים', 'ביטוחים', 'מיסים ואגרות', 'עמלות סליקה ובנק']);
+export const NO_VAT_CATEGORIES = new Set(['משכורות ועובדים', 'ביטוחים', 'מיסים ואגרות', 'עמלות סליקה ובנק', 'ביטוח לאומי', 'מס הכנסה', 'החזרי הלוואות']);
 
 /** VAT portion of an amount that already includes 18% VAT. */
 export function vatFromGross(gross: number): number {
@@ -391,7 +391,7 @@ export const averageOf = (total: number, basis: AverageBasis) => (basis.months ?
 
 /**
  * Owner's rule: delivery fees and VAT are an expense, not income — a monthly
- * average is only ever taken of "נכנס לכיס" (without delivery, before VAT).
+ * average is only ever taken of "מחזור" (without delivery, before VAT).
  * Every other income column (delivery, VAT, anything "כולל מע״מ", open
  * balances) is left out of the average row (null).
  */
@@ -427,7 +427,7 @@ export interface Pnl {
     resultAfterLongTerm: number;
   };
   /** Monthly averages (see averageBasis) — same divisor for every column.
-   *  Income is averaged only as "נכנס לכיס" (no delivery, no VAT); long-term
+   *  Income is averaged only as "מחזור" (no delivery, no VAT); long-term
    *  investments are never averaged. */
   average: AverageBasis;
   avg: { income: number; expenses: number; expensesGross: number; result: number };

@@ -16,6 +16,8 @@ import ExpenseFormModal, { type SupplierOption } from './ExpenseFormModal';
 import ExpenseImportModal from './ExpenseImportModal';
 import SalaryModal, { type EmployeeOption } from './SalaryModal';
 import MorningSyncModal from './MorningSyncModal';
+import type { ClassFocus } from './ExpenseClassModal';
+import { buildAssignmentMap, classifyExpense, EXPENSE_CLASS_LABEL, type ExpenseAssignment } from '@/lib/finance-dashboard';
 
 interface Group { name: string; count: number; gross: number; vat: number; net: number }
 
@@ -46,7 +48,7 @@ const SIDE_NOTE: Record<ExpenseBox, string> = {
 
 const selectCls = 'px-3 py-1.5 text-sm rounded-lg border border-[#E8DED2] bg-white focus:outline-none focus:border-[#C9A46A]';
 
-export default function ExpensesTab({ box, boxReady, expenses, suppliers, employees, salariesReady, longTermReady, year, tableReady, hint, reload }: {
+export default function ExpensesTab({ box, boxReady, expenses, suppliers, employees, salariesReady, longTermReady, year, tableReady, hint, reload, assignments, categoriesVersion, onAssign }: {
   /** Which box this tab shows: the business expenses, קופת קורסים or קופת בית. */
   box: ExpenseBox;
   /** false until migration 065 (expense box) has been run. */
@@ -63,6 +65,12 @@ export default function ExpensesTab({ box, boxReady, expenses, suppliers, employ
   tableReady: boolean;
   hint: string | null;
   reload: () => void;
+  /** Dashboard class per category / supplier. */
+  assignments: ExpenseAssignment[];
+  /** Changes when categories were added, so the form reloads its list. */
+  categoriesVersion: number;
+  /** Opens the assignment dialog; with an expense — only for its category and supplier. */
+  onAssign: (focus: ClassFocus | null) => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const [month, setMonth] = useState<number | 'all'>('all');
@@ -83,6 +91,7 @@ export default function ExpensesTab({ box, boxReady, expenses, suppliers, employ
 
   // Side box = קופת קורסים / קופת בית (kept out of the business figures).
   const isSide = box !== BUSINESS_BOX;
+  const classMap = useMemo(() => buildAssignmentMap(assignments), [assignments]);
   const targets = EXPENSE_BOXES.filter(b => b !== box);
   const boxTitle = isSide ? EXPENSE_BOX_LABEL[box] : 'הוצאות';
   const filePrefix = isSide ? EXPENSE_BOX_LABEL[box].replace(/ /g, '_') : 'הוצאות';
@@ -222,6 +231,7 @@ export default function ExpensesTab({ box, boxReady, expenses, suppliers, employ
             <Button variant="outline" onClick={() => (salariesReady ? setSalaryOpen(true) : toast.error('יש להריץ את מיגרציה 059 ב-Supabase כדי להזין תלושי משכורת'))}>
               תלושי משכורת (ברוטו)
             </Button>
+            <Button variant="outline" onClick={() => onAssign(null)}>שיוך הוצאות לדשבורד</Button>
           </>
         )}
         <div className="flex-1" />
@@ -311,7 +321,7 @@ export default function ExpensesTab({ box, boxReady, expenses, suppliers, employ
                         <input type="checkbox" data-export-hide aria-label="בחירת כל ההוצאות" checked={allVisibleSelected} onChange={toggleAll} />
                       </Th>
                     )}
-                    <Th>תאריך</Th><Th>ספק / שם</Th><Th>קטגוריה</Th><Th>תיאור</Th><Th>לפני מע״מ</Th><Th>מע״מ</Th><Th>כולל מע״מ</Th><Th>אמצעי תשלום</Th><Th>מס׳ מסמך</Th><Th /></tr>
+                    <Th>תאריך</Th><Th>ספק / שם</Th><Th>קטגוריה</Th>{!isSide && <Th>שיוך</Th>}<Th>תיאור</Th><Th>לפני מע״מ</Th><Th>מע״מ</Th><Th>כולל מע״מ</Th><Th>אמצעי תשלום</Th><Th>מס׳ מסמך</Th><Th /></tr>
                 </thead>
                 <tbody>
                   {filtered.map(e => (
@@ -331,6 +341,19 @@ export default function ExpensesTab({ box, boxReady, expenses, suppliers, employ
                           </span>
                         )}
                       </Td>
+                      {!isSide && (
+                        <Td>
+                          {isLongTermExpense(e) ? <span style={{ color: C.faint }}>—</span> : (() => {
+                            const { cls, assigned } = classifyExpense(e, classMap);
+                            return (
+                              <button className="text-xs underline decoration-dotted underline-offset-4" style={{ color: assigned ? C.brand : C.amber }}
+                                title="שינוי השיוך לדשבורד" onClick={() => onAssign({ category: e.קטגוריה, supplier: expenseSupplierName(e) })}>
+                                {assigned ? EXPENSE_CLASS_LABEL[cls] : 'לא שויך'}
+                              </button>
+                            );
+                          })()}
+                        </Td>
+                      )}
                       <Td className="max-w-[260px] truncate" style={{ color: C.sub }}>{e.תיאור ?? ''}</Td>
                       <Td className="font-semibold tabular-nums">{money(expenseNet(e))}</Td>
                       <Td className="tabular-nums" style={{ color: C.sub }}>{money(Number(e.מעמ))}</Td>
@@ -353,7 +376,7 @@ export default function ExpensesTab({ box, boxReady, expenses, suppliers, employ
                   ))}
                   <tr style={TOTAL_ROW_STYLE}>
                     {boxReady && <Td />}
-                    <Td className="font-bold">סה״כ</Td><Td /><Td />
+                    <Td className="font-bold">סה״כ</Td><Td /><Td />{!isSide && <Td />}
                     <Td className="font-bold">{filtered.length} הוצאות</Td>
                     <Td className="font-bold tabular-nums">{money(totals.net)}</Td>
                     <Td className="font-bold tabular-nums">{money(totals.vat)}</Td>
@@ -367,7 +390,7 @@ export default function ExpensesTab({ box, boxReady, expenses, suppliers, employ
         )}
       </div>
 
-      <ExpenseFormModal open={formOpen} initial={formInitial} suppliers={suppliers} longTermReady={longTermReady} boxReady={boxReady} defaultBox={box} onClose={() => setFormOpen(false)} onSaved={reload} />
+      <ExpenseFormModal key={categoriesVersion} open={formOpen} initial={formInitial} suppliers={suppliers} longTermReady={longTermReady} boxReady={boxReady} defaultBox={box} onClose={() => setFormOpen(false)} onSaved={reload} />
       <ExpenseImportModal open={importOpen} onClose={() => setImportOpen(false)} onImported={reload} />
       <MorningSyncModal open={morningOpen} onClose={() => setMorningOpen(false)} onSynced={reload} year={year} />
       <SalaryModal open={salaryOpen} onClose={() => setSalaryOpen(false)} onSaved={reload} year={year} employees={employees} expenses={expenses} />

@@ -483,14 +483,13 @@ function AttentionList({ items, onNavigate }: { items: QueueItem[]; onNavigate: 
 
 // ── Tab infrastructure ────────────────────────────────────────────────────────
 
-type TabId = 'insights' | 'orders' | 'finance' | 'deliveries';
+type TabId = 'insights' | 'orders' | 'deliveries';
 
 const TABS: Array<{ id: TabId; label: string }> = [
   // תובנות sits first so the operator's eye lands on the action items rather
   // than raw lists when the dashboard loads.
   { id: 'insights',   label: 'תובנות'   },
   { id: 'orders',     label: 'הזמנות'   },
-  { id: 'finance',    label: 'פיננסיים' },
   { id: 'deliveries', label: 'משלוחים'  },
 ];
 
@@ -868,7 +867,8 @@ function FinOrderList({
 
 // ── Finance tab ───────────────────────────────────────────────────────────────
 
-function FinanceTab({ onNavigate }: { onNavigate: (path: string) => void }) {
+// Shown on /finance (דשבורד tab), not on the main dashboard.
+export function FinanceTab({ onNavigate }: { onNavigate: (path: string) => void }) {
   const [data, setData]           = useState<FinanceOverviewData | null>(null);
   const [loading, setLoading]     = useState(true);
   const [fetchErr, setFetchErr]   = useState<string | null>(null);
@@ -1875,9 +1875,6 @@ export function AnalyticsTabs({
       )}
       {activeTab === 'orders' && (
         <OrdersTab liveOrders={liveOrders} urgentItems={urgentItems} onNavigate={onNavigate} />
-      )}
-      {activeTab === 'finance' && (
-        <FinanceTab onNavigate={onNavigate} />
       )}
       {activeTab === 'deliveries' && (
         <DeliveriesTab todayDeliveries={todayDeliveries} onNavigate={onNavigate} />

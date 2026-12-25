@@ -40,7 +40,7 @@ export default function ProfitLossTab({ orders, expenses, coursesExpenses = [], 
 
   async function exportExcel() {
     const sheet: Cell[][] = [
-      ['חודש', 'נכנס לכיס (ללא משלוח) לפני מע״מ', 'נכנס לכיס (ללא משלוח) כולל מע״מ', 'הוצאות לפני מע״מ', 'הוצאות כולל מע״מ', ...(showLT ? ['השקעות לטווח ארוך לפני מע״מ'] : []), 'רווח / הפסד (לפני מע״מ)', 'מצטבר מתחילת השנה', 'טרם נגבה (לפני מע״מ)'],
+      ['חודש', 'מחזור (ללא משלוח) לפני מע״מ', 'מחזור (ללא משלוח) כולל מע״מ', 'הוצאות לפני מע״מ', 'הוצאות כולל מע״מ', ...(showLT ? ['השקעות לטווח ארוך לפני מע״מ'] : []), 'רווח / הפסד (לפני מע״מ)', 'מצטבר מתחילת השנה', 'טרם נגבה (לפני מע״מ)'],
       ...rows.map(r => [r.month, r.income, r.incomeGross, r.expenses, r.expensesGross, ...(showLT ? [r.longTerm] : []), r.result, r.cumulative ?? '', r.open] as Cell[]),
       ['סה״כ שנתי', totals.income, totals.incomeGross, totals.expenses, totals.expensesGross, ...(showLT ? [totals.longTerm] : []), result, result, totals.open],
       ...(average.months ? [[`ממוצע חודשי (${average.label})`, avg.income, '', avg.expenses, avg.expensesGross, ...(showLT ? [''] : []), avg.result, '', ''] as Cell[]] : []),
@@ -73,8 +73,8 @@ export default function ProfitLossTab({ orders, expenses, coursesExpenses = [], 
       )}
 
       <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
-        <StatCard label="נכנס לכיס — ללא משלוח, לפני מע״מ" value={money(totals.income)} tone="green" icon={Wallet} />
-        <StatCard label="נכנס לכיס — ללא משלוח, כולל מע״מ" value={money(totals.incomeGross)} icon={Receipt} />
+        <StatCard label="מחזור — ללא משלוח, לפני מע״מ" value={money(totals.income)} tone="green" icon={Wallet} />
+        <StatCard label="מחזור — ללא משלוח, כולל מע״מ" value={money(totals.incomeGross)} icon={Receipt} />
         <StatCard label="הוצאות — לפני מע״מ" value={money(totals.expenses)} tone="red" icon={TrendingDown} />
         <StatCard label="הוצאות — כולל מע״מ (שולם בפועל)" value={money(totals.expensesGross)} icon={CreditCard} />
         <StatCard label={result >= 0 ? 'רווח — לפני מע״מ' : 'הפסד — לפני מע״מ'} value={money(Math.abs(result))} tone={result >= 0 ? 'green' : 'red'} sub={`${active.length} חודשים עם פעילות`} icon={Scale} />
@@ -105,7 +105,7 @@ export default function ProfitLossTab({ orders, expenses, coursesExpenses = [], 
             )}
             {avgIncome > 0 && avgExpenses > 0 && (
               <li>
-                הממוצע החודשי שנכנס לכיס ({average.label}) הוא <b>{money(avgIncome)}</b> לפני מע״מ —{' '}
+                המחזור החודשי הממוצע ({average.label}) הוא <b>{money(avgIncome)}</b> לפני מע״מ —{' '}
                 {monthlyGap > 0
                   ? <>חסרים בממוצע <b style={{ color: C.red }}>{money(monthlyGap)}</b> בחודש (כ-{money(withVat(monthlyGap))} כולל מע״מ).</>
                   : <>יותר מההוצאות בממוצע ב-<b style={{ color: C.green }}>{money(-monthlyGap)}</b> בחודש.</>}
@@ -136,7 +136,7 @@ export default function ProfitLossTab({ orders, expenses, coursesExpenses = [], 
           <table className="w-full">
             <thead style={THEAD_STYLE}>
               <tr>
-                <Th>חודש</Th><Th>נכנס לכיס לפני מע״מ</Th><Th>נכנס לכיס כולל מע״מ</Th><Th>הוצאות לפני מע״מ</Th><Th>הוצאות כולל מע״מ</Th>{showLT && <Th>השקעות לטווח ארוך</Th>}
+                <Th>חודש</Th><Th>מחזור לפני מע״מ</Th><Th>מחזור כולל מע״מ</Th><Th>הוצאות לפני מע״מ</Th><Th>הוצאות כולל מע״מ</Th>{showLT && <Th>השקעות לטווח ארוך</Th>}
                 <Th>רווח / הפסד</Th><Th>מצטבר</Th><Th>טרם נגבה</Th>
               </tr>
             </thead>
@@ -193,7 +193,7 @@ export default function ProfitLossTab({ orders, expenses, coursesExpenses = [], 
         </div>
         <div className="px-5 py-3 text-xs" style={{ color: C.sub, borderTop: `1px solid ${C.border}` }}>
           רווח / הפסד מחושב לפני מע״מ — המע״מ שהלקוחות משלמים שייך למדינה, והמע״מ על ההוצאות מקוזז, ולכן זה הרווח האמיתי. עמודות &quot;כולל מע״מ&quot; מראות את הסכומים כפי שחויבו / שולמו בפועל.
-          &quot;נכנס לכיס&quot; = סכום ההזמנות ללא דמי משלוח (דמי משלוח ומע״מ הם הוצאה ולא הכנסה, ולכן גם הממוצע החודשי מחושב רק על נכנס לכיס), {basis === 'order' ? 'לפי תאריך ההזמנה' : 'לפי תאריך האספקה'}, כולל הזמנות שטרם שולמו, ללא בארטר ובוטלו.
+          &quot;מחזור&quot; = סכום ההזמנות ללא דמי משלוח (דמי משלוח ומע״מ הם הוצאה ולא הכנסה, ולכן גם הממוצע החודשי מחושב רק על המחזור), {basis === 'order' ? 'לפי תאריך ההזמנה' : 'לפי תאריך האספקה'}, כולל הזמנות שטרם שולמו, ללא בארטר ובוטלו.
           {' '}השקעות לטווח ארוך (ציוד שלא מתכלה) מוצגות בנפרד ואינן נכללות בהוצאות, ברווח / הפסד החודשי ובממוצע החודשי.
         </div>
       </Card>
