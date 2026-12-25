@@ -49,6 +49,12 @@ describe('POST /api/finance/expenses/import', () => {
     expect((await call({ rows, force: [3] })).json).toMatchObject({ inserted: 2, duplicates: 1 });
     expect(db.inserted.map(r => r['תיאור'])).toEqual(['א', 'ב']);
   });
+  it('holds back a row with a changed reference until it is approved', async () => {
+    const near = [{ ...row(100), מספר_מסמך: 'A1' }];
+    expect((await call({ rows: [row(0), ...near], dryRun: true })).json.checks[1].status).toBe('similar');
+    expect((await call({ rows: near })).json).toMatchObject({ inserted: 0, duplicates: 1 });
+    expect((await call({ rows: near, force: [0] })).json).toMatchObject({ inserted: 1, duplicates: 0 });
+  });
   it('rejects a bad force list', async () => {
     expect((await call({ rows, force: ['x'] })).status).toBe(400);
   });

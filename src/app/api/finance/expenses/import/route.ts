@@ -11,9 +11,9 @@ import { expenseInputSchema, isMissingTable, isCreditConstraintError, CREDIT_MIG
 // POST /api/finance/expenses/import  { rows: ExpenseInput[], dryRun?, force?: number[] }
 // Bulk insert of expenses parsed (client-side) from a bookkeeping export.
 //   dryRun=true → writes nothing; returns the status of every row (new / already
-//                 saved / repeated in the file / invalid) for the preview.
+//                 saved / repeated in the file / similar / invalid) for the preview.
 //   otherwise   → inserts the new rows. A duplicate (same תאריך, סכום, שם_ספק,
-//                 מספר_מסמך) is skipped unless its index is listed in "force" —
+//                 מספר_מסמך) or a similar row (same תאריך + סכום) is skipped unless its index is listed in "force" —
 //                 the user ticked it in the preview.
 
 const MAX_ROWS = 5000;
@@ -83,7 +83,7 @@ export async function POST(req: NextRequest) {
     const result: Record<string, unknown>[] = outer.data.rows.map(() => ({ status: 'invalid' }));
     for (const x of invalid) result[x.row - 1] = { status: 'invalid', error: x.error };
     checks.forEach((ch, i) => {
-      result[validIndex[i]] = ch.status === 'repeat' ? { status: 'repeat', of: validIndex[ch.of] } : ch;
+      result[validIndex[i]] = 'of' in ch ? { status: ch.status, of: validIndex[ch.of] } : ch;
     });
     return NextResponse.json({ checks: result });
   }

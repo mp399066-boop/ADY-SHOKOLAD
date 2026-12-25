@@ -20,7 +20,14 @@ export type RowCheck<E> =
   /** The same expense is already saved in the system. */
   | { status: 'exists'; existing: E }
   /** Same details as another row of the file (index), with no saved expense left to match it. */
-  | { status: 'repeat'; of: number };
+  | { status: 'repeat'; of: number }
+  /** Only the date and the amount match (e.g. the reference number is written a
+   *  little differently) — for the user to check. Against a saved expense
+   *  (existing) or an earlier row of the file (of). */
+  | { status: 'similar'; existing: E }
+  | { status: 'similar'; of: number };
+
+const looseKey = (r: DedupeRow) => `${r.תאריך}|${round2(Number(r.סכום)).toFixed(2)}`;
 
 /**
  * Each saved expense is matched to at most one row: two identical rows against
@@ -50,11 +57,24 @@ export function checkRows<E extends DedupeRow>(rows: DedupeRow[], saved: E[]): R
     }
     if (out[i] && !firstOfKey.has(keys[i])) firstOfKey.set(keys[i], i);
   });
-  return rows.map((_, i) => {
+  const savedLoose = new Map<string, E[]>();
+  for (const e of saved) {
+    const k = looseKey(e);
+    const list = savedLoose.get(k);
+    if (list) list.push(e); else savedLoose.set(k, [e]);
+  }
+  const firstLoose = new Map<string, number>();
+  return rows.map((r, i) => {
+    const loose = looseKey(r);
+    const earlier = firstLoose.get(loose);
+    if (earlier == null) firstLoose.set(loose, i);
     if (out[i]) return out[i]!;
     const first = firstOfKey.get(keys[i]);
     if (first != null) return { status: 'repeat', of: first };
     firstOfKey.set(keys[i], i);
+    const near = savedLoose.get(loose);
+    if (near) return { status: 'similar', existing: near.find(e => norm(e.שם_ספק) === norm(r.שם_ספק)) ?? near[0] };
+    if (earlier != null) return { status: 'similar', of: earlier };
     return { status: 'new' };
   });
 }
