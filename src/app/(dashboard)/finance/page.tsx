@@ -6,6 +6,9 @@ import { FileDown, CalendarDays, ListFilter, ChevronDown, TrendingUp } from 'luc
 import { LoadingSpinner } from '@/components/ui/LoadingSpinner';
 import { todayJerusalem, isBusinessExpense, isCoursesExpense, isHomeExpense, type FinanceOrder, type Expense, type DateBasis } from '@/lib/finance';
 import type { ManualIncome } from '@/lib/finance-manual-income';
+import type { ExpenseAssignment } from '@/lib/finance-dashboard';
+import DashboardTab from './components/DashboardTab';
+import ExpenseClassModal, { type ClassFocus } from './components/ExpenseClassModal';
 import IncomeTab from './components/IncomeTab';
 import ExpensesTab from './components/ExpensesTab';
 import ProfitLossTab from './components/ProfitLossTab';
@@ -14,7 +17,7 @@ import type { SupplierOption } from './components/ExpenseFormModal';
 import type { EmployeeOption } from './components/SalaryModal';
 import { C } from './components/shared';
 
-type TabKey = 'income' | 'expenses' | 'courses' | 'home' | 'pnl';
+type TabKey = 'dashboard' | 'income' | 'expenses' | 'courses' | 'home' | 'pnl';
 
 const selectCls = 'h-9 pr-8 pl-8 text-sm font-medium rounded-lg border border-[#E2D6C6] bg-white text-[#2A1C10] shadow-sm appearance-none cursor-pointer hover:border-[#C9A46A] focus:outline-none focus:ring-2 focus:ring-[#C9A46A]/30 focus:border-[#C9A46A]';
 
@@ -30,7 +33,7 @@ function FilterSelect({ icon: Icon, children, ...rest }: React.SelectHTMLAttribu
 
 export default function FinancePage() {
   const [role, setRole] = useState<string | null | undefined>(undefined);
-  const [tab, setTab] = useState<TabKey>('income');
+  const [tab, setTab] = useState<TabKey>('dashboard');
   const currentYear = Number(todayJerusalem().slice(0, 4));
   const [year, setYear] = useState(currentYear);
   const [years, setYears] = useState<number[]>([currentYear]);
@@ -51,6 +54,12 @@ export default function FinancePage() {
   const [employees, setEmployees] = useState<EmployeeOption[]>([]);
   const [expensesHint, setExpensesHint] = useState<string | null>(null);
   const [expensesLoading, setExpensesLoading] = useState(true);
+  const [expensesError, setExpensesError] = useState<string | null>(null);
+
+  const [assignments, setAssignments] = useState<ExpenseAssignment[]>([]);
+  const [assignmentsError, setAssignmentsError] = useState(false);
+  const [classModal, setClassModal] = useState<{ focus: ClassFocus | null } | null>(null);
+  const [categoriesVersion, setCategoriesVersion] = useState(0);
 
   const [suppliers, setSuppliers] = useState<SupplierOption[]>([]);
   const [reportOpen, setReportOpen] = useState(false);
@@ -83,6 +92,7 @@ export default function FinancePage() {
 
   const loadExpenses = useCallback(async () => {
     setExpensesLoading(true);
+    setExpensesError(null);
     try {
       const res = await fetch(`/api/finance/expenses?year=${year}`);
       const json = await res.json();
@@ -93,7 +103,8 @@ export default function FinancePage() {
       setSalariesReady(json.salariesReady !== false);
       setLongTermReady(json.longTermReady !== false);
       setBoxReady(json.boxReady !== false);
-    } catch {
+    } catch (e) {
+      setExpensesError(e instanceof Error ? e.message : 'שגיאה בטעינת ההוצאות');
       setExpenses([]);
     } finally {
       setExpensesLoading(false);
@@ -104,6 +115,9 @@ export default function FinancePage() {
   useEffect(() => { if (isAdmin) loadExpenses(); }, [isAdmin, loadExpenses]);
   useEffect(() => {
     if (!isAdmin) return;
+    fetch('/api/finance/expense-classes').then(r => (r.ok ? r.json() : Promise.reject(new Error('load failed'))))
+      .then(j => setAssignments((j?.data ?? []) as ExpenseAssignment[]))
+      .catch(() => setAssignmentsError(true));
     fetch('/api/suppliers').then(r => (r.ok ? r.json() : null)).then(j => {
       const list = ((j?.data ?? []) as SupplierOption[]).filter(s => s.פעיל !== false);
       setSuppliers(list);
@@ -112,6 +126,8 @@ export default function FinancePage() {
       setEmployees((j?.data ?? []) as EmployeeOption[]);
     }).catch(() => {});
   }, [isAdmin]);
+
+  const closeClassModal = useCallback(() => setClassModal(null), []);
 
   if (role === undefined) {
     return <div className="flex justify-center py-20"><LoadingSpinner /></div>;
@@ -131,7 +147,9 @@ export default function FinancePage() {
   const coursesExpenses = expenses.filter(isCoursesExpense);
   const homeExpenses = expenses.filter(isHomeExpense);
   const isExpensesTab = tab === 'expenses' || tab === 'courses' || tab === 'home';
-  const loading = isExpensesTab ? expensesLoading : incomeLoading || (tab === 'pnl' && expensesLoading);
+  const loading = isExpensesTab ? expensesLoading : incomeLoading || ((tab === 'pnl' || tab === 'dashboard') && expensesLoading);
+  // Without the expenses every profit figure would be wrong, so show the error instead.
+  const tabError = (!isExpensesTab && incomeError) || (tab !== 'income' && expensesError) || null;
 
   return (
     <div className="space-y-5" dir="rtl">
@@ -152,7 +170,7 @@ export default function FinancePage() {
           </FilterSelect>
           <button
             onClick={() => setReportOpen(true)}
-            disabled={incomeLoading || expensesLoading || !!incomeError}
+            disabled={incomeLoading || expensesLoading || !!incomeError || !!expensesError}
             className="inline-flex items-center gap-2 h-9 px-4 text-sm font-semibold rounded-lg text-white shadow-sm transition-opacity hover:opacity-90 disabled:opacity-50"
             style={{ background: `linear-gradient(135deg, ${C.brand}, ${C.choc})` }}>
             <FileDown size={16} />
@@ -167,8 +185,9 @@ export default function FinancePage() {
         </div>
       </div>
 
-      <div className="inline-flex gap-1 p-1 rounded-xl" style={{ backgroundColor: '#F0EAE0' }} role="tablist">
+      <div className="flex w-fit max-w-full gap-1 p-1 rounded-xl overflow-x-auto" style={{ backgroundColor: '#F0EAE0' }} role="tablist">
         {([
+          { key: 'dashboard', label: 'דשבורד' },
           { key: 'income', label: 'הכנסות' },
           { key: 'expenses', label: 'הוצאות', count: expensesReady ? businessExpenses.length : undefined },
           { key: 'courses', label: 'קופת קורסים', count: expensesReady ? coursesExpenses.length : undefined },
@@ -178,7 +197,7 @@ export default function FinancePage() {
           const active = tab === t.key;
           return (
             <button key={t.key} role="tab" aria-selected={active} onClick={() => setTab(t.key)}
-              className="inline-flex items-center gap-1.5 px-4 py-1.5 text-sm rounded-lg transition-all"
+              className="inline-flex shrink-0 items-center gap-1.5 px-4 py-1.5 text-sm rounded-lg transition-all"
               style={active
                 ? { backgroundColor: '#fff', color: C.text, fontWeight: 600, boxShadow: '0 1px 4px rgba(58,38,24,0.12)' }
                 : { color: C.sub, fontWeight: 500 }}>
@@ -194,22 +213,36 @@ export default function FinancePage() {
         })}
       </div>
 
-      {incomeError && !isExpensesTab ? (
-        <div className="rounded-xl p-4 text-sm" style={{ backgroundColor: C.redBg, color: C.red }}>{incomeError}</div>
+      {tabError ? (
+        <div className="rounded-xl p-4 text-sm" style={{ backgroundColor: C.redBg, color: C.red }}>{tabError}</div>
       ) : loading ? (
         <div className="flex justify-center py-16"><LoadingSpinner /></div>
+      ) : tab === 'dashboard' ? (
+        <DashboardTab orders={orders} expenses={businessExpenses} assignments={assignments} assignmentsError={assignmentsError} year={year} basis={basis} expensesReady={expensesReady} onAssign={() => setClassModal({ focus: null })} />
       ) : tab === 'income' ? (
         <IncomeTab orders={orders} year={year} basis={basis} undatedCount={undatedCount} manualIncomes={manualIncomes} manualReady={manualReady} reload={loadIncome} />
       ) : tab === 'expenses' ? (
-        <ExpensesTab key="business" box="עסק" boxReady={boxReady} expenses={businessExpenses} suppliers={suppliers} employees={employees} salariesReady={salariesReady} longTermReady={longTermReady} year={year} tableReady={expensesReady} hint={expensesHint} reload={loadExpenses} />
+        <ExpensesTab key="business" box="עסק" boxReady={boxReady} expenses={businessExpenses} suppliers={suppliers} employees={employees} salariesReady={salariesReady} longTermReady={longTermReady} year={year} tableReady={expensesReady} hint={expensesHint} reload={loadExpenses} assignments={assignments} categoriesVersion={categoriesVersion} onAssign={focus => setClassModal({ focus })} />
       ) : tab === 'courses' ? (
-        <ExpensesTab key="courses" box="קורסים" boxReady={boxReady} expenses={coursesExpenses} suppliers={suppliers} employees={employees} salariesReady={salariesReady} longTermReady={longTermReady} year={year} tableReady={expensesReady} hint={expensesHint} reload={loadExpenses} />
+        <ExpensesTab key="courses" box="קורסים" boxReady={boxReady} expenses={coursesExpenses} suppliers={suppliers} employees={employees} salariesReady={salariesReady} longTermReady={longTermReady} year={year} tableReady={expensesReady} hint={expensesHint} reload={loadExpenses} assignments={assignments} categoriesVersion={categoriesVersion} onAssign={focus => setClassModal({ focus })} />
       ) : tab === 'home' ? (
-        <ExpensesTab key="home" box="בית" boxReady={boxReady} expenses={homeExpenses} suppliers={suppliers} employees={employees} salariesReady={salariesReady} longTermReady={longTermReady} year={year} tableReady={expensesReady} hint={expensesHint} reload={loadExpenses} />
+        <ExpensesTab key="home" box="בית" boxReady={boxReady} expenses={homeExpenses} suppliers={suppliers} employees={employees} salariesReady={salariesReady} longTermReady={longTermReady} year={year} tableReady={expensesReady} hint={expensesHint} reload={loadExpenses} assignments={assignments} categoriesVersion={categoriesVersion} onAssign={focus => setClassModal({ focus })} />
       ) : (
         <ProfitLossTab orders={orders} expenses={businessExpenses} coursesExpenses={coursesExpenses} homeExpenses={homeExpenses} year={year} basis={basis} expensesReady={expensesReady} />
       )}
 
+      <ExpenseClassModal
+        open={!!classModal}
+        focus={classModal?.focus ?? null}
+        expenses={businessExpenses}
+        assignments={assignments}
+        onClose={closeClassModal}
+        onChanged={(kind, name, cls) => setAssignments(prev => [
+          ...prev.filter(a => a.kind !== kind || a.name !== name),
+          ...(cls ? [{ kind, name, cls }] : []),
+        ])}
+        onCategoriesAdded={() => setCategoriesVersion(v => v + 1)}
+      />
       <FullReportModal
         open={reportOpen}
         onClose={() => setReportOpen(false)}

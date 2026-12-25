@@ -37,7 +37,7 @@ export interface FinanceReport {
   sections: ReportSection[];
 }
 
-const AVERAGE_NOTE = 'דמי משלוח ומע״מ הם הוצאה ולא הכנסה — הממוצע החודשי מחושב רק על "נכנס לכיס" (ללא משלוח, לפני מע״מ).';
+const AVERAGE_NOTE = 'דמי משלוח ומע״מ הם הוצאה ולא הכנסה — הממוצע החודשי מחושב רק על "מחזור" (ללא משלוח, לפני מע״מ).';
 
 const fmtD = (iso: string | null | undefined) => {
   if (!iso) return '';
@@ -89,10 +89,10 @@ export function buildFinanceReport(opts: {
     sheet: 'סיכום',
     title: `סיכום — ${periodLabel}`,
     kpis: [
-      { label: `נכנס לכיס — ללא משלוח, לפני מע״מ · ${s.count} הזמנות`, value: s.pocket, money: true, tone: 'green' },
+      { label: `מחזור — ללא משלוח, לפני מע״מ · ${s.count} הזמנות`, value: s.pocket, money: true, tone: 'green' },
       // Whole year: monthly average (same rule as the screens); single month: order count.
       ...(!key && yearAvg.months
-        ? [{ label: `ממוצע חודשי לכיס (${yearAvg.label})`, value: averageOf(s.pocket, yearAvg), money: true }]
+        ? [{ label: `ממוצע מחזור חודשי (${yearAvg.label})`, value: averageOf(s.pocket, yearAvg), money: true }]
         : [{ label: 'מספר הזמנות', value: s.count }]),
       { label: 'ללא משלוח — כולל מע״מ', value: s.pocketGross, money: true },
       { label: 'סה״כ שהלקוחות שילמו — כולל מע״מ', value: s.grossTotal, money: true },
@@ -113,10 +113,10 @@ export function buildFinanceReport(opts: {
     ],
     notes: [
       basisLabel + '.',
-      '"נכנס לכיס" = סכום ההזמנות ללא דמי משלוח ולפני מע״מ. דמי משלוח ומע״מ אינם הכנסה ומוצגים בנפרד. נכנס לכיס + משלוח לפני מע״מ + מע״מ = מה שהלקוחות שילמו.',
+      '"מחזור" = סכום ההזמנות ללא דמי משלוח ולפני מע״מ. דמי משלוח ומע״מ אינם הכנסה ומוצגים בנפרד. מחזור + משלוח לפני מע״מ + מע״מ = מה שהלקוחות שילמו.',
       'כולל הזמנות שטרם שולמו; ללא הזמנות שבוטלו, טיוטות ובארטר.',
       ...(s.barterCount ? [`${s.barterCount} הזמנות בארטר (שווי ₪${s.barterTotal.toLocaleString('he-IL')} ללא משלוח, לפני מע״מ) לא נכללו — לא נכנס עליהן כסף.`] : []),
-      'רווח / הפסד = נכנס לכיס פחות ההוצאות השוטפות, שניהם לפני מע״מ. השקעות לטווח ארוך (ציוד שלא מתכלה) מוצגות בנפרד ואינן נכללות ברווח / הפסד ובממוצעים.',
+      'רווח / הפסד = מחזור פחות ההוצאות השוטפות, שניהם לפני מע״מ. השקעות לטווח ארוך (ציוד שלא מתכלה) מוצגות בנפרד ואינן נכללות ברווח / הפסד ובממוצעים.',
       ...(!expensesReady ? ['טבלת ההוצאות עדיין לא הופעלה (מיגרציה 057) — הדוח כולל הכנסות בלבד.'] : []),
     ],
   });
@@ -150,7 +150,7 @@ export function buildFinanceReport(opts: {
         sheet: 'רווח והפסד',
         title: `רווח והפסד לפי חודש — ${year} (רווח / הפסד לפני מע״מ)`,
         table: {
-          headers: ['חודש', 'נכנס לכיס לפני מע״מ', 'נכנס לכיס כולל מע״מ', 'הוצאות לפני מע״מ', 'הוצאות כולל מע״מ', ...(lt ? ['השקעות לטווח ארוך'] : []), 'רווח / הפסד', 'מצטבר', 'טרם נגבה'],
+          headers: ['חודש', 'מחזור לפני מע״מ', 'מחזור כולל מע״מ', 'הוצאות לפני מע״מ', 'הוצאות כולל מע״מ', ...(lt ? ['השקעות לטווח ארוך'] : []), 'רווח / הפסד', 'מצטבר', 'טרם נגבה'],
           rows: pnl.months.map(r => [r.month, r.income, r.incomeGross, r.expenses, r.expensesGross, ...(lt ? [r.longTerm] : []), r.result, r.cumulative, r.open]),
           total: ['סה״כ', t.income, t.incomeGross, t.expenses, t.expensesGross, ...(lt ? [t.longTerm] : []), t.result, t.result, t.open],
           average: pnl.average.months
@@ -160,8 +160,8 @@ export function buildFinanceReport(opts: {
         },
         notes: [
           ...(pnl.avgExpenses > 0 ? [`הוצאה חודשית ממוצעת (${pnl.average.label}): ₪${pnl.avgExpenses.toLocaleString('he-IL')} לפני מע״מ — זו ההכנסה המינימלית לחודש כדי לא להפסיד.`] : []),
-          ...(pnl.avgIncome > 0 ? [`ממוצע חודשי לכיס (${pnl.average.label}): ₪${pnl.avgIncome.toLocaleString('he-IL')} ללא משלוח, לפני מע״מ.`] : []),
-          'ההכנסות ברווח והפסד = נכנס לכיס (ללא דמי משלוח, לפני מע״מ).',
+          ...(pnl.avgIncome > 0 ? [`ממוצע מחזור חודשי (${pnl.average.label}): ₪${pnl.avgIncome.toLocaleString('he-IL')} ללא משלוח, לפני מע״מ.`] : []),
+          'ההכנסות ברווח והפסד = מחזור (ללא דמי משלוח, לפני מע״מ).',
           AVERAGE_NOTE,
           'ממוצע חודשי: בשנה שהסתיימה — סה״כ השנה ÷ 12. בשנה הנוכחית — ÷ מספר החודשים מהחודש הראשון עם פעילות ועד החודש הנוכחי (מתעדכן כל חודש).',
           ...(lt ? [`השקעות לטווח ארוך (ציוד שלא מתכלה): ₪${t.longTerm.toLocaleString('he-IL')} לפני מע״מ — לא נכללות בהוצאות, ברווח / הפסד ובממוצע. ${t.resultAfterLongTerm >= 0 ? 'רווח' : 'הפסד'} אחרי ההשקעות: ₪${Math.abs(t.resultAfterLongTerm).toLocaleString('he-IL')}.`] : []),

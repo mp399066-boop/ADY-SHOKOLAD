@@ -17,14 +17,14 @@ import ManualIncomeFormModal from './ManualIncomeFormModal';
 import { downloadExcel, downloadElementPng, fmtDate, type Cell } from '@/lib/finance-export';
 import { C, money, StatCard, ExportButtons, Th, Td, EmptyNote, THEAD_STYLE, TOTAL_ROW_STYLE, ROW_CLS } from './shared';
 
-// Owner's definition: delivery fees and VAT are NOT income. "נכנס לכיס" is the
+// Owner's definition: delivery fees and VAT are NOT income. "מחזור" is the
 // order amount without delivery and before VAT. Delivery (before / with VAT),
 // VAT and the open balance (before / with VAT) are shown beside it so she
 // knows how much they are. All money columns come from INCOME_COLUMNS, so the
 // screen, the Excel and the PDF report always show the same columns.
 
 const BASIS_LABEL: Record<DateBasis, string> = { order: 'לפי תאריך הזמנה', delivery: 'לפי תאריך אספקה' };
-const POCKET_NOTE = '"נכנס לכיס" = סכום ההזמנות ללא דמי משלוח ולפני מע״מ — זה מה שנשאר אצלך. "ללא משלוח כולל מע״מ" = אותו סכום כפי שהלקוחות שילמו אותו. דמי משלוח ומע״מ הם הוצאה ולא הכנסה — הם מוצגים בנפרד ולא נכנסים לממוצע החודשי (הממוצע = נכנס לכיס בלבד). נכנס לכיס + משלוח לפני מע״מ + מע״מ = מה שהלקוחות שילמו.';
+const POCKET_NOTE = '"מחזור" = סכום ההזמנות ללא דמי משלוח ולפני מע״מ. "ללא משלוח כולל מע״מ" = אותו סכום כפי שהלקוחות שילמו אותו. דמי משלוח ומע״מ הם הוצאה ולא הכנסה — הם מוצגים בנפרד ולא נכנסים לממוצע החודשי (הממוצע = מחזור בלבד). מחזור + משלוח לפני מע״מ + מע״מ = מה שהלקוחות שילמו.';
 
 /** Per-order columns: the open balance is shown by the status column instead. */
 const ORDER_COLUMNS = INCOME_COLUMNS.filter(c => c.key !== 'openNet' && c.key !== 'openGross');
@@ -157,7 +157,7 @@ export default function IncomeTab({ orders, year, basis, undatedCount, manualInc
     () => averageBasis(year, monthRows.filter(m => m.s.count + m.s.barterCount > 0).map(m => m.key)),
     [year, monthRows],
   );
-  // Only "נכנס לכיס" is averaged — delivery and VAT are an expense, not income.
+  // Only "מחזור" is averaged — delivery and VAT are an expense, not income.
   const avgPocket = averageOf(y.pocket, average);
   const avgCount = average.months ? round2(y.count / average.months) : 0;
 
@@ -191,13 +191,10 @@ export default function IncomeTab({ orders, year, basis, undatedCount, manualInc
 
       <div ref={yearRef} className="space-y-5 bg-white sm:bg-transparent">
         <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
-          <StatCard label={`נכנס לכיס ${year} — ללא משלוח, לפני מע״מ`} value={money(y.pocket)} sub={`${y.count} הזמנות`} tone="green" icon={Wallet} />
-          <StatCard label="ללא משלוח — כולל מע״מ" value={money(y.pocketGross)} icon={Receipt} />
-          <StatCard label="ממוצע חודשי לכיס" value={money(avgPocket)} sub={average.months ? `${average.label} · ללא משלוח ומע״מ` : undefined} tone="brand" icon={CalendarRange} />
+          <StatCard label={`מחזור ${year} — ללא משלוח, לפני מע״מ`} value={money(y.pocket)} sub={`${y.count} הזמנות`} tone="green" icon={Wallet} />
+          <StatCard label="ממוצע מחזור חודשי" value={money(avgPocket)} sub={average.months ? `${average.label} · ללא משלוח ומע״מ` : undefined} tone="brand" icon={CalendarRange} />
           <StatCard label="דמי משלוח — לפני מע״מ" value={money(y.shippingNet)} icon={Truck} />
-          <StatCard label="דמי משלוח — כולל מע״מ" value={money(y.shippingGross)} icon={Truck} />
           <StatCard label="מע״מ" value={money(y.vat)} icon={Percent} />
-          <StatCard label="סה״כ שהלקוחות שילמו — כולל מע״מ" value={money(y.grossTotal)} icon={Coins} />
           <StatCard label="טרם שולם — לפני מע״מ" value={money(y.openNet)} sub={`${y.openCount} הזמנות`} tone={y.openNet > 0 ? 'amber' : undefined} icon={Hourglass} />
           <StatCard label="טרם שולם — כולל מע״מ" value={money(y.openGross)} tone={y.openGross > 0 ? 'amber' : undefined} icon={Hourglass} />
         </div>
@@ -268,7 +265,7 @@ export default function IncomeTab({ orders, year, basis, undatedCount, manualInc
       <Card className="!p-0 overflow-hidden">
         <div className="px-5 py-3" style={{ borderBottom: `1px solid ${C.border}` }}>
           <h2 className="text-base font-bold" style={{ color: C.text }}>לקוחות — סיכום {year}</h2>
-          <p className="text-xs mt-0.5" style={{ color: C.sub }}>כמה נכנס לכיס מכל לקוח במהלך השנה (מהגבוה לנמוך)</p>
+          <p className="text-xs mt-0.5" style={{ color: C.sub }}>המחזור מכל לקוח במהלך השנה (מהגבוה לנמוך)</p>
         </div>
         {orders.length === 0 ? (
           <div className="p-5"><EmptyNote>אין הזמנות בשנה זו</EmptyNote></div>
@@ -298,7 +295,7 @@ export default function IncomeTab({ orders, year, basis, undatedCount, manualInc
             <table className="w-full">
               <thead className="sticky top-0" style={THEAD_STYLE}>
                 <tr>
-                  <Th>תאריך</Th><Th>ממי / מקור</Th><Th>קטגוריה</Th><Th>תיאור</Th><Th>לכיס (לפני מע״מ)</Th><Th>מע״מ</Th>
+                  <Th>תאריך</Th><Th>ממי / מקור</Th><Th>קטגוריה</Th><Th>תיאור</Th><Th>מחזור (לפני מע״מ)</Th><Th>מע״מ</Th>
                   <Th>כולל מע״מ</Th><Th>אמצעי תשלום</Th><Th>סטטוס</Th><Th />
                 </tr>
               </thead>
@@ -441,7 +438,7 @@ function MonthDetailModal({ monthKeyStr, orders, basis, onClose }: {
     <Modal open={!!monthKeyStr} onClose={onClose} title={`פירוט הכנסות — ${label}`} size="xl">
       <div ref={ref} className="space-y-4 bg-white">
         <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
-          <StatCard label="נכנס לכיס — ללא משלוח, לפני מע״מ" value={money(s.pocket)} sub={`${s.count} הזמנות`} tone="green" icon={Wallet} />
+          <StatCard label="מחזור — ללא משלוח, לפני מע״מ" value={money(s.pocket)} sub={`${s.count} הזמנות`} tone="green" icon={Wallet} />
           <StatCard label="ללא משלוח — כולל מע״מ" value={money(s.pocketGross)} icon={Receipt} />
           <StatCard label="דמי משלוח — לפני מע״מ" value={money(s.shippingNet)} icon={Truck} />
           <StatCard label="דמי משלוח — כולל מע״מ" value={money(s.shippingGross)} icon={Truck} />

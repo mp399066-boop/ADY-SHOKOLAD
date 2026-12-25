@@ -124,7 +124,7 @@ export default function ManualIncomeFormModal({ open, initial, onClose, onSaved 
             <input className={selectCls} type="number" min="0" step="0.01" value={vatManual} onChange={e => setVatManual(e.target.value)} placeholder="סכום המע״מ" />
           )}
           <p className="text-xs" style={{ color: C.faint }}>
-            מע״מ: {money(vat)} · נכנס לכיס (לפני מע״מ): {money(round2(amountNum - vat))}
+            מע״מ: {money(vat)} · מחזור (לפני מע״מ): {money(round2(amountNum - vat))}
           </p>
         </div>
         <Input label="מס׳ חשבונית / קבלה" value={docNumber} onChange={e => setDocNumber(e.target.value)} />
