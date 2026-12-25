@@ -8,7 +8,7 @@ import { useOptionList } from '@/hooks/useOptionList';
 import { NO_VAT_CATEGORIES, round2 } from '@/lib/finance';
 import {
   amountsAreReversed, detectHeaderRow, guessMapping, parseRows, FIELD_LABELS,
-  type FieldKey, type RawCell,
+  type FieldKey, type ParsedExpenseRow, type RawCell,
 } from '@/lib/finance-import-parse';
 import { fmtDate } from '@/lib/finance-export';
 import { C, money, Th, Td, THEAD_STYLE } from './shared';
@@ -18,13 +18,20 @@ const FIELDS: FieldKey[] = ['date', 'amount', 'payee', 'category', 'description'
 
 const PAGE = 300;
 
+interface SavedInfo {
+  שם_ספק: string | null; מספר_מסמך: string | null; תיאור: string | null;
+  קטגוריה: string; מקור: string | null; תאריך_יצירה: string | null;
+}
+
 /** What the server found about one row (same order as the valid rows). */
 type RowCheck =
   | { status: 'new' }
-  | { status: 'exists'; existing: { תיאור: string | null; קטגוריה: string; מקור: string | null; תאריך_יצירה: string | null } }
+  | { status: 'exists'; existing: SavedInfo }
   | { status: 'repeat'; of: number }
+  /** Same date and amount only — against a saved expense or an earlier row. */
+  | { status: 'similar'; existing?: SavedInfo; of?: number }
   | { status: 'invalid'; error?: string };
-type Filter = 'all' | 'new' | 'dup';
+type Filter = 'all' | 'new' | 'dup' | 'similar';
 
 /** Reads xlsx/xls/csv into a grid of raw cells (first sheet). */
 async function readGrid(file: File): Promise<RawCell[][]> {
@@ -65,7 +72,7 @@ export default function ExpenseImportModal({ open, onClose, onImported }: {
   const [checks, setChecks] = useState<RowCheck[] | null>(null); // null = not checked yet
   const [checkError, setCheckError] = useState('');
   const [recheck, setRecheck] = useState(0);
-  /** The user's own ticks, by index in `ok`. Without one: new = in, duplicate = out. */
+  /** The user's own ticks, by index in `ok`. Without one: new = in, duplicate / to-check = out. */
   const [choice, setChoice] = useState<Record<number, boolean>>({});
   const [filter, setFilter] = useState<Filter>('all');
   const [limit, setLimit] = useState(PAGE);
@@ -132,6 +139,8 @@ export default function ExpenseImportModal({ open, onClose, onImported }: {
   }, [ok, open, recheck]);
 
   const isDup = (i: number) => checks?.[i]?.status === 'exists' || checks?.[i]?.status === 'repeat';
+  const isSimilar = (i: number) => checks?.[i]?.status === 'similar';
+  const isFlagged = (i: number) => isDup(i) || isSimilar(i);
   const isIn = (i: number) => !!checks?.[i] && checks[i].status !== 'invalid' && (choice[i] ?? checks[i].status === 'new');
   const dupIdx = ok.map((_, i) => i).filter(isDup);
   const chosen = ok.map((_, i) => i).filter(isIn);
@@ -144,7 +153,7 @@ export default function ExpenseImportModal({ open, onClose, onImported }: {
   let n = 0;
   const visible = parsed
     .map(r => ({ r, i: r.ok ? n++ : -1 }))
-    .filter(({ i }) => filter === 'all' || (i >= 0 && (filter === 'dup' ? isDup(i) : checks?.[i]?.status === 'new')));
+    .filter(({ i }) => filter === 'all' || (i >= 0 && (filter === 'dup' ? isDup(i) : filter === 'similar' ? isSimilar(i) : checks?.[i]?.status === 'new')));
 
   async function doImport() {
     if (!checks || !chosen.length) return;
@@ -155,8 +164,8 @@ export default function ExpenseImportModal({ open, onClose, onImported }: {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           rows: chosen.map(i => ok[i].data),
-          // Duplicates the user ticked on purpose.
-          force: chosen.flatMap((i, pos) => (isDup(i) ? [pos] : [])),
+          // Duplicates / similar rows the user ticked on purpose.
+          force: chosen.flatMap((i, pos) => (isFlagged(i) ? [pos] : [])),
         }),
       });
       const json = await res.json().catch(() => ({}));
@@ -183,7 +192,7 @@ export default function ExpenseImportModal({ open, onClose, onImported }: {
       <div className="space-y-4">
         <div className="text-sm space-y-1" style={{ color: C.sub }}>
           <p>מעלים קובץ Excel או CSV שמייצאים מהנהלת החשבונות (כרטסת ספקים / דוח הוצאות). המערכת מזהה את העמודות לבד — אפשר לתקן את ההתאמה למטה לפני הייבוא.</p>
-          <p>ייבוא חוזר של אותו קובץ לא יכפיל הוצאות — שורה עם אותו תאריך, סכום, ספק ומס׳ מסמך מסומנת ככפולה ולא נכנסת, אלא אם מסמנים אותה.</p>
+          <p>ייבוא חוזר של אותו קובץ לא יכפיל הוצאות — שורה עם אותו תאריך, סכום, ספק ומס׳ מסמך מסומנת ככפולה, ושורה שרק התאריך והסכום שלה זהים מסומנת לבדיקה. שתיהן לא נכנסות, אלא אם מסמנים אותן.</p>
         </div>
 
         <label className="flex items-center justify-center gap-2 rounded-xl px-4 py-5 cursor-pointer text-sm"
@@ -252,9 +261,9 @@ export default function ExpenseImportModal({ open, onClose, onImported }: {
               </div>
             )}
             {checks && (
-              <div className="rounded-xl px-4 py-3 space-y-2 text-sm" style={{ border: `1px solid ${C.border}`, backgroundColor: dupIdx.length ? C.amberBg : C.soft }}>
+              <div className="rounded-xl px-4 py-3 space-y-2 text-sm" style={{ border: `1px solid ${C.border}`, backgroundColor: dupIdx.length || count('similar') ? C.amberBg : C.soft }}>
                 <div className="flex flex-wrap items-center gap-2">
-                  {([['all', 'הכל', parsed.length], ['new', 'חדשות', count('new')], ['dup', 'כפולות', dupIdx.length]] as [Filter, string, number][]).map(([k, label, num]) => (
+                  {([['all', 'הכל', parsed.length], ['new', 'חדשות', count('new')], ['dup', 'כפולות', dupIdx.length], ['similar', 'לבדיקה', count('similar')]] as [Filter, string, number][]).map(([k, label, num]) => (
                     <button key={k} type="button" aria-pressed={filter === k} onClick={() => { setFilter(k); setLimit(PAGE); }}
                       className="px-3 py-1 rounded-lg text-xs font-medium"
                       style={{ border: `1px solid ${C.border}`, backgroundColor: filter === k ? C.choc : '#fff', color: filter === k ? '#FBF0E4' : C.text }}>
@@ -273,6 +282,11 @@ export default function ExpenseImportModal({ open, onClose, onImported }: {
                     {count('exists')} שורות כבר קיימות במערכת · {count('repeat')} שורות חוזרות בתוך הקובץ. הן לא ייכנסו, אלא אם מסמנים אותן.
                   </p>
                 )}
+                {count('similar') > 0 && (
+                  <p style={{ color: C.red }}>
+                    <b>{count('similar')} שורות לבדיקה</b> — התאריך והסכום זהים להוצאה אחרת, אבל הספק או מס׳ המסמך שונים. הן לא ייכנסו, אלא אם מסמנים אותן.
+                  </p>
+                )}
                 <p style={{ color: C.text }}>ייכנסו <b>{chosen.length}</b> שורות · סה״כ <b>{money(chosenTotal)}</b></p>
               </div>
             )}
@@ -286,7 +300,7 @@ export default function ExpenseImportModal({ open, onClose, onImported }: {
                   {visible.slice(0, limit).map(({ r, i }) => {
                     const ch = i >= 0 ? checks?.[i] : undefined;
                     return (
-                      <tr key={r.line} style={{ borderTop: `1px solid ${C.border}`, backgroundColor: !r.ok || ch?.status === 'invalid' ? C.redBg : isDup(i) ? C.amberBg : undefined }}>
+                      <tr key={r.line} style={{ borderTop: `1px solid ${C.border}`, backgroundColor: !r.ok || ch?.status === 'invalid' ? C.redBg : isFlagged(i) ? C.amberBg : undefined }}>
                         <Td>
                           {r.ok && (
                             <input type="checkbox" className="w-4 h-4" aria-label={`להכניס את שורה ${r.line}`}
@@ -297,7 +311,7 @@ export default function ExpenseImportModal({ open, onClose, onImported }: {
                         <Td style={{ color: C.faint }}>{r.line}</Td>
                         {r.ok ? (
                           <>
-                            <Td><CheckNote check={ch} lineOf={x => ok[x]?.line} /></Td>
+                            <Td><CheckNote check={ch} doc={r.data!.מספר_מסמך} rowOf={x => ok[x]} /></Td>
                             <Td>{fmtDate(r.data!.תאריך)}</Td>
                             <Td>{r.data!.שם_ספק ?? '—'}</Td>
                             <Td>{r.data!.קטגוריה}</Td>
@@ -335,17 +349,37 @@ export default function ExpenseImportModal({ open, onClose, onImported }: {
 }
 
 /** The status of one row; for a saved expense — what is already in the system. */
-function CheckNote({ check, lineOf }: { check: RowCheck | undefined; lineOf: (i: number) => number | undefined }) {
+function CheckNote({ check, doc, rowOf }: {
+  check: RowCheck | undefined;
+  doc: string | null;
+  rowOf: (i: number) => ParsedExpenseRow | undefined;
+}) {
   if (!check) return <span style={{ color: C.faint }}>…</span>;
   if (check.status === 'new') return <span style={{ color: C.green }}>חדשה</span>;
   if (check.status === 'invalid') return <span style={{ color: C.red }}>{check.error ?? 'שורה לא תקינה'}</span>;
-  if (check.status === 'repeat') return <span style={{ color: C.amber }}>כפולה בקובץ — זהה לשורה {lineOf(check.of)}</span>;
+  if (check.status === 'repeat') return <span style={{ color: C.amber }}>כפולה בקובץ — זהה לשורה {rowOf(check.of)?.line}</span>;
+  const similar = check.status === 'similar';
   const e = check.existing;
+  // Both reference numbers side by side, so a small difference is easy to spot.
+  const docs = (other: string | null | undefined) => `מס׳ מסמך: ${other || '—'} (בשורה הזו: ${doc || '—'})`;
+  if (!e) {
+    const other = check.status === 'similar' && check.of != null ? rowOf(check.of) : undefined;
+    return (
+      <div style={{ color: C.red }}>
+        לבדיקה — תאריך וסכום זהים לשורה {other?.line}
+        <div className="text-xs whitespace-normal min-w-[180px]" style={{ color: C.sub }}>
+          ספק: {other?.data?.שם_ספק || '—'} · {docs(other?.data?.מספר_מסמך)}
+        </div>
+      </div>
+    );
+  }
   return (
-    <div style={{ color: C.amber }}>
-      כבר קיימת במערכת
+    <div style={{ color: similar ? C.red : C.amber }}>
+      {similar ? 'לבדיקה — תאריך וסכום זהים להוצאה קיימת' : 'כבר קיימת במערכת'}
       <div className="text-xs whitespace-normal min-w-[180px]" style={{ color: C.sub }}>
         {[
+          similar && `ספק: ${e.שם_ספק || '—'}`,
+          similar && docs(e.מספר_מסמך),
           e.תאריך_יצירה && `נרשמה ב-${fmtDate(e.תאריך_יצירה.slice(0, 10))}`,
           e.מקור && `מקור: ${e.מקור}`,
           e.קטגוריה,
