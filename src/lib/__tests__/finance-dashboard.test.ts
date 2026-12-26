@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { buildPnl, toFinanceOrder, type Expense } from '@/lib/finance';
-import { breakEven, buildAssignmentMap, buildFinanceDashboard, classifyExpense } from '@/lib/finance-dashboard';
+import { breakEven, buildAssignmentMap, buildFinanceDashboard, classifyExpense, isOutsideIncome, splitBusinessIncome } from '@/lib/finance-dashboard';
+import { manualIncomeToFinanceOrder, type ManualIncome } from '@/lib/finance-manual-income';
 
 const expense = (over: Partial<Expense>): Expense => ({
   id: 'e', תאריך: '2025-03-10', ספק_id: null, שם_ספק: null, קטגוריה: 'אחר', תיאור: null, סכום: 100, מעמ: 0,
@@ -53,6 +54,20 @@ describe('buildFinanceDashboard', () => {
     expect(d.months.map(m => m.net)).toEqual(pnl.months.map(m => m.result));
     expect(d.totals.net).toBe(pnl.totals.result);
   });
+});
+
+describe('courses / home income', () => {
+  const inc = (id: string, קטגוריה: string): ManualIncome => ({
+    id, קטגוריה, תאריך: '2025-03-01', שם_לקוח: null, תיאור: null, סכום: 118, מעמ: 18, מספר_מסמך: null, אמצעי_תשלום: null, שולם: true, הערות: null,
+  });
+  it('stays out of the business revenue, orders stay in', () => {
+    const manual = [inc('1', 'קורסים'), inc('2', 'סדנאות'), inc('3', 'אירועים')];
+    const { business, outside } = splitBusinessIncome([order(1000), ...manual.map(manualIncomeToFinanceOrder)], manual, [{ name: 'סדנאות', outside: true }]);
+    expect(buildFinanceDashboard(business, [], map, 2025, 'order', '2026-01-15').totals.revenue).toBe(1100);
+    expect(outside).toHaveLength(2);
+  });
+  it('the owner can mark a courses category as business', () =>
+    expect(isOutsideIncome('קורסים', [{ name: 'קורסים', outside: false }])).toBe(false));
 });
 
 describe('breakEven', () => {

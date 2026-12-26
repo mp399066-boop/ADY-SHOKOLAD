@@ -6,7 +6,7 @@ import { FileDown, CalendarDays, ListFilter, ChevronDown, TrendingUp } from 'luc
 import { LoadingSpinner } from '@/components/ui/LoadingSpinner';
 import { todayJerusalem, isBusinessExpense, isCoursesExpense, isHomeExpense, type FinanceOrder, type Expense, type DateBasis } from '@/lib/finance';
 import type { ManualIncome } from '@/lib/finance-manual-income';
-import type { ExpenseAssignment } from '@/lib/finance-dashboard';
+import { splitBusinessIncome, type ExpenseAssignment, type IncomeAssignment } from '@/lib/finance-dashboard';
 import DashboardTab from './components/DashboardTab';
 import ExpenseClassModal, { type ClassFocus } from './components/ExpenseClassModal';
 import IncomeTab from './components/IncomeTab';
@@ -57,6 +57,7 @@ export default function FinancePage() {
   const [expensesError, setExpensesError] = useState<string | null>(null);
 
   const [assignments, setAssignments] = useState<ExpenseAssignment[]>([]);
+  const [incomeAssignments, setIncomeAssignments] = useState<IncomeAssignment[]>([]);
   const [assignmentsError, setAssignmentsError] = useState(false);
   const [classModal, setClassModal] = useState<{ focus: ClassFocus | null } | null>(null);
   const [categoriesVersion, setCategoriesVersion] = useState(0);
@@ -116,7 +117,10 @@ export default function FinancePage() {
   useEffect(() => {
     if (!isAdmin) return;
     fetch('/api/finance/expense-classes').then(r => (r.ok ? r.json() : Promise.reject(new Error('load failed'))))
-      .then(j => setAssignments((j?.data ?? []) as ExpenseAssignment[]))
+      .then(j => {
+        setAssignments((j?.data ?? []) as ExpenseAssignment[]);
+        setIncomeAssignments((j?.income ?? []) as IncomeAssignment[]);
+      })
       .catch(() => setAssignmentsError(true));
     fetch('/api/suppliers').then(r => (r.ok ? r.json() : null)).then(j => {
       const list = ((j?.data ?? []) as SupplierOption[]).filter(s => s.פעיל !== false);
@@ -146,6 +150,8 @@ export default function FinancePage() {
   const businessExpenses = expenses.filter(isBusinessExpense);
   const coursesExpenses = expenses.filter(isCoursesExpense);
   const homeExpenses = expenses.filter(isHomeExpense);
+  // The dashboard is the business only: no courses / home income either.
+  const income = splitBusinessIncome(orders, manualIncomes, incomeAssignments);
   const isExpensesTab = tab === 'expenses' || tab === 'courses' || tab === 'home';
   const loading = isExpensesTab ? expensesLoading : incomeLoading || ((tab === 'pnl' || tab === 'dashboard') && expensesLoading);
   // Without the expenses every profit figure would be wrong, so show the error instead.
@@ -218,7 +224,7 @@ export default function FinancePage() {
       ) : loading ? (
         <div className="flex justify-center py-16"><LoadingSpinner /></div>
       ) : tab === 'dashboard' ? (
-        <DashboardTab orders={orders} expenses={businessExpenses} assignments={assignments} assignmentsError={assignmentsError} year={year} basis={basis} expensesReady={expensesReady} onAssign={() => setClassModal({ focus: null })} />
+        <DashboardTab orders={income.business} outsideOrders={income.outside} expenses={businessExpenses} assignments={assignments} assignmentsError={assignmentsError} year={year} basis={basis} expensesReady={expensesReady} onAssign={() => setClassModal({ focus: null })} />
       ) : tab === 'income' ? (
         <IncomeTab orders={orders} year={year} basis={basis} undatedCount={undatedCount} manualIncomes={manualIncomes} manualReady={manualReady} reload={loadIncome} />
       ) : tab === 'expenses' ? (
@@ -236,6 +242,9 @@ export default function FinancePage() {
         focus={classModal?.focus ?? null}
         expenses={businessExpenses}
         assignments={assignments}
+        manualIncomes={manualIncomes}
+        incomeAssignments={incomeAssignments}
+        onIncomeChanged={(name, outside) => setIncomeAssignments(prev => [...prev.filter(a => a.name !== name), { name, outside }])}
         onClose={closeClassModal}
         onChanged={(kind, name, cls) => setAssignments(prev => [
           ...prev.filter(a => a.kind !== kind || a.name !== name),

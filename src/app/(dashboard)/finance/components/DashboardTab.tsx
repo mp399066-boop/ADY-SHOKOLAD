@@ -7,7 +7,7 @@ import { ChevronDown, Coins, Scale, Target, TrendingUp, Wallet } from 'lucide-re
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { LoadingSpinner } from '@/components/ui/LoadingSpinner';
-import { HEBREW_MONTHS, VAT_RATE, round2, type DateBasis, type Expense, type FinanceOrder } from '@/lib/finance';
+import { HEBREW_MONTHS, VAT_RATE, monthKey, orderBasisDate, round2, summarize, type DateBasis, type Expense, type FinanceOrder } from '@/lib/finance';
 import {
   breakEven, buildAssignmentMap, buildFinanceDashboard, type ExpenseAssignment, type ExpenseClass, type Figures,
 } from '@/lib/finance-dashboard';
@@ -38,8 +38,11 @@ const lineColor = (l: Line, v: number) =>
   !v ? C.faint : l.kind === 'cost' ? C.text : v < 0 ? C.red : C.green;
 const pct = (n: number, of: number) => (of > 0 ? `${Math.round((n / of) * 1000) / 10}%` : '—');
 
-export default function DashboardTab({ orders, expenses, assignments, assignmentsError, year, basis, expensesReady, onAssign }: {
+export default function DashboardTab({ orders, outsideOrders, expenses, assignments, assignmentsError, year, basis, expensesReady, onAssign }: {
+  /** Business income only. */
   orders: FinanceOrder[];
+  /** Courses / home income — not counted, only mentioned. */
+  outsideOrders: FinanceOrder[];
   /** Business-box expenses of the year. */
   expenses: Expense[];
   assignments: ExpenseAssignment[];
@@ -64,6 +67,7 @@ export default function DashboardTab({ orders, expenses, assignments, assignment
   const be = breakEven(f, month === null ? d.average.months : 1);
   const monthlyRevenue = month === null ? d.avg.revenue : f.revenue;
   const gap = be.sales === null ? null : round2(be.sales - monthlyRevenue);
+  const outside = summarize(month === null ? outsideOrders : outsideOrders.filter(o => orderBasisDate(o, basis)?.slice(0, 7) === monthKey(year, month))).pocket;
   const showAvg = month === null && d.average.months > 0;
 
   async function exportExcel() {
@@ -99,7 +103,7 @@ export default function DashboardTab({ orders, expenses, assignments, assignment
           <option value="all">כל השנה</option>
           {HEBREW_MONTHS.map((m, i) => <option key={m} value={i}>{m}</option>)}
         </select>
-        <Button variant="outline" onClick={onAssign}>שיוך הוצאות לדשבורד</Button>
+        <Button variant="outline" onClick={onAssign}>שיוך לדשבורד</Button>
       </div>
 
       {assignmentsError && (
@@ -172,6 +176,11 @@ export default function DashboardTab({ orders, expenses, assignments, assignment
                 </tbody>
               </table>
             </div>
+            {outside > 0 && (
+              <div className="px-5 py-3 text-xs" style={{ color: C.sub, borderTop: `1px solid ${C.border}` }}>
+                לא כולל הכנסות של קורסים ובית בסך {money(outside)} לפני מע״מ.
+              </div>
+            )}
             {f.longTerm !== 0 && (
               <div className="px-5 py-3 text-xs" style={{ color: C.sub, borderTop: `1px solid ${C.border}` }}>
                 לא כולל השקעות לטווח ארוך (ציוד) בסך {signed(f.longTerm)} לפני מע״מ.
@@ -242,7 +251,7 @@ export default function DashboardTab({ orders, expenses, assignments, assignment
             </table>
           </div>
           <div className="px-5 py-3 text-xs" style={{ color: C.sub, borderTop: `1px solid ${C.border}` }}>
-            כל הסכומים לפני מע״מ. מחזור = הזמנות והכנסות ידניות ללא דמי משלוח, כולל מה שטרם שולם. עלויות המכר הן ההוצאות ששויכו אליהן, לפי תאריך ההוצאה. הוצאות של קופת קורסים וקופת בית לא נכללות.
+            כל הסכומים לפני מע״מ. מחזור = הזמנות והכנסות ידניות ללא דמי משלוח, כולל מה שטרם שולם. עלויות המכר הן ההוצאות ששויכו אליהן, לפי תאריך ההוצאה. הדשבורד הוא של העסק בלבד: הכנסות והוצאות של קורסים ובית לא נכללות.
           </div>
         </Card>
       </div>
