@@ -6,9 +6,10 @@ import { Modal } from '@/components/ui/Modal';
 import { Button } from '@/components/ui/Button';
 import { expenseNet, expenseSupplierName, isLongTermExpense, round2, type Expense } from '@/lib/finance';
 import {
-  assignedClass, buildAssignmentMap, cleanName, suggestedClass, DASHBOARD_CATEGORIES, EXPENSE_CLASSES, EXPENSE_CLASS_LABEL, NO_SUPPLIER,
-  type AssignmentKind, type ExpenseAssignment, type ExpenseClass,
+  assignedClass, buildAssignmentMap, cleanName, isOutsideIncome, suggestedClass, DASHBOARD_CATEGORIES, EXPENSE_CLASSES, EXPENSE_CLASS_LABEL, NO_SUPPLIER,
+  type AssignmentKind, type ExpenseAssignment, type ExpenseClass, type IncomeAssignment,
 } from '@/lib/finance-dashboard';
+import type { ManualIncome } from '@/lib/finance-manual-income';
 import { getDefaultValues, type OptionListRow } from '@/lib/option-lists';
 import { C, money } from './shared';
 
@@ -17,13 +18,17 @@ export interface ClassFocus { category: string; supplier: string }
 const selectCls = 'w-full sm:w-52 h-11 sm:h-9 px-2 text-sm rounded-lg border bg-white focus:outline-none focus:border-[#C9A46A]';
 
 /** Sets, once, which dashboard class each expense category / supplier belongs to. */
-export default function ExpenseClassModal({ open, focus, expenses, assignments, onClose, onChanged, onCategoriesAdded }: {
+export default function ExpenseClassModal({ open, focus, expenses, assignments, manualIncomes, incomeAssignments, onIncomeChanged, onClose, onChanged, onCategoriesAdded }: {
   open: boolean;
   /** Opened from one expense → show only its category and supplier. */
   focus: ClassFocus | null;
   /** Business expenses of the shown year. */
   expenses: Expense[];
   assignments: ExpenseAssignment[];
+  /** Manual income of the shown year. */
+  manualIncomes: ManualIncome[];
+  incomeAssignments: IncomeAssignment[];
+  onIncomeChanged: (name: string, outside: boolean) => void;
   onClose: () => void;
   onChanged: (kind: AssignmentKind, name: string, cls: ExpenseClass | null) => void;
   onCategoriesAdded: () => void;
@@ -104,6 +109,31 @@ export default function ExpenseClassModal({ open, focus, expenses, assignments, 
     }
   }
 
+  const incomeRows = useMemo(() => {
+    const sums = new Map<string, number>(incomeAssignments.map(a => [a.name, 0]));
+    for (const m of manualIncomes) sums.set(cleanName(m.קטגוריה), round2((sums.get(cleanName(m.קטגוריה)) ?? 0) + m.סכום - m.מעמ));
+    return [...sums].map(([name, net]) => ({ name, net })).sort((a, b) => b.net - a.net);
+  }, [manualIncomes, incomeAssignments]);
+
+  async function assignIncome(name: string, outside: boolean) {
+    setSaving(`income:${name}`);
+    try {
+      const res = await fetch('/api/finance/expense-classes', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ kind: 'income', name, outside }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error || 'שמירת השיוך נכשלה');
+      onIncomeChanged(name, outside);
+      toast.success(outside ? `${name}: לא נכלל בדשבורד` : `${name}: נכלל בדשבורד`);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'שמירת השיוך נכשלה');
+    } finally {
+      setSaving(null);
+    }
+  }
+
   async function addMissing() {
     setAdding(true);
     try {
@@ -164,7 +194,7 @@ export default function ExpenseClassModal({ open, focus, expenses, assignments, 
   };
 
   return (
-    <Modal open={open} onClose={onClose} title="שיוך הוצאות לדשבורד" size="lg">
+    <Modal open={open} onClose={onClose} title="שיוך לדשבורד" size="lg">
       <div className="space-y-5">
         <p className="text-sm" style={{ color: C.sub }}>
           השיוך נקבע פעם אחת וחל על כל ההוצאות — קיימות וחדשות, בכל חודש. הסכומים הם של השנה המוצגת, לפני מע״מ.
@@ -181,6 +211,25 @@ export default function ExpenseClassModal({ open, focus, expenses, assignments, 
         )}
         {section('category', 'לפי קטגוריה', 'חל על כל ההוצאות בקטגוריה.')}
         {section('supplier', 'חריגים לפי ספק', 'רק אם הספק שייך למקום אחר מהקטגוריה שלו. השיוך לפי ספק גובר על הקטגוריה.')}
+        {!focused && !q && incomeRows.length > 0 && (
+          <section>
+            <h3 className="text-sm font-semibold" style={{ color: C.text }}>הכנסות שהוזנו ידנית</h3>
+            <p className="text-xs mt-0.5 mb-2" style={{ color: C.sub }}>הכנסות של קורסים או בית לא נכללות בדשבורד. בלשוניות הכנסות ורווח והפסד הן ממשיכות להיספר.</p>
+            <ul className="rounded-xl overflow-hidden" style={{ border: `1px solid ${C.border}`, borderTop: 0 }}>
+              {incomeRows.map(r => (
+                <li key={r.name} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-3 py-2.5" style={{ borderTop: `1px solid ${C.border}` }}>
+                  <div className="min-w-0 flex-1 basis-40 text-sm font-medium break-words" style={{ color: C.text }}>{r.name}</div>
+                  <div className="text-sm tabular-nums" style={{ color: r.net ? C.sub : C.faint }}>{money(r.net)}</div>
+                  <select className={selectCls} style={{ borderColor: C.border }} aria-label={`שיוך הכנסה ${r.name}`} disabled={saving === `income:${r.name}`}
+                    value={isOutsideIncome(r.name, incomeAssignments) ? 'outside' : 'business'} onChange={e => assignIncome(r.name, e.target.value === 'outside')}>
+                    <option value="business">של העסק</option>
+                    <option value="outside">קורסים / בית (לא נכלל)</option>
+                  </select>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
         {focused && (
           <button className="text-sm underline" style={{ color: C.brand }} onClick={() => setShowAll(true)}>הצגת כל הקטגוריות והספקים</button>
         )}

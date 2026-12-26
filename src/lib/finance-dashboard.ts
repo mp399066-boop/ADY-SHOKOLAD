@@ -15,6 +15,7 @@ import {
   averageBasis, averageOf, buildPnl, expenseNet, expenseSupplierName, isBusinessExpense, isLongTermExpense, round2,
   todayJerusalem, type AverageBasis, type DateBasis, type Expense, type FinanceOrder,
 } from '@/lib/finance';
+import { MANUAL_INCOME_PREFIX, type ManualIncome } from '@/lib/finance-manual-income';
 
 export const EXPENSE_CLASSES = ['cogs', 'operating', 'national_insurance', 'income_tax', 'loans'] as const;
 export type ExpenseClass = typeof EXPENSE_CLASSES[number];
@@ -59,6 +60,25 @@ export function classifyExpense(e: Pick<Expense, 'קטגוריה' | 'שם_ספק
   if (explicit) return { cls: explicit, assigned: true };
   const guess = suggestedClass(e.קטגוריה);
   return { cls: guess ?? 'operating', assigned: guess !== null };
+}
+
+// ── Income outside the business ─────────────────────────────────────────────
+// Expenses carry a box (עסק / קורסים / בית); manual income doesn't, so the owner
+// marks once which income categories belong to the courses or the home. Their
+// income is left out of the dashboard, like the expenses of those boxes.
+
+export interface IncomeAssignment { name: string; outside: boolean }
+
+/** The owner's choice; until then only a category named after courses / home is outside. */
+export function isOutsideIncome(category: string, list: IncomeAssignment[]): boolean {
+  const c = cleanName(category);
+  return list.find(a => a.name === c)?.outside ?? (c.includes('קורס') || c === 'בית');
+}
+
+/** Splits the year's orders into business income and what is left out (before VAT). */
+export function splitBusinessIncome(orders: FinanceOrder[], manual: ManualIncome[], list: IncomeAssignment[]) {
+  const outsideIds = new Set(manual.filter(m => isOutsideIncome(m.קטגוריה, list)).map(m => `${MANUAL_INCOME_PREFIX}${m.id}`));
+  return { business: orders.filter(o => !outsideIds.has(o.id)), outside: orders.filter(o => outsideIds.has(o.id)) };
 }
 
 export interface Figures {
