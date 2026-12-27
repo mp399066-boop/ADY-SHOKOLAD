@@ -65,7 +65,7 @@ export function classifyExpense(e: Pick<Expense, 'קטגוריה' | 'שם_ספק
 // ── Income outside the business ─────────────────────────────────────────────
 // Expenses carry a box (עסק / קורסים / בית); manual income doesn't, so the owner
 // marks once which income categories belong to the courses or the home. Their
-// income is left out of the dashboard, like the expenses of those boxes.
+// income is left out of every business figure, like the expenses of those boxes.
 
 export interface IncomeAssignment { name: string; outside: boolean }
 
@@ -75,10 +75,10 @@ export function isOutsideIncome(category: string, list: IncomeAssignment[]): boo
   return list.find(a => a.name === c)?.outside ?? (c.includes('קורס') || c === 'בית');
 }
 
-/** Splits the year's orders into business income and what is left out (before VAT). */
-export function splitBusinessIncome(orders: FinanceOrder[], manual: ManualIncome[], list: IncomeAssignment[]) {
+/** The year's orders without courses / home income. */
+export function businessIncome(orders: FinanceOrder[], manual: ManualIncome[], list: IncomeAssignment[]) {
   const outsideIds = new Set(manual.filter(m => isOutsideIncome(m.קטגוריה, list)).map(m => `${MANUAL_INCOME_PREFIX}${m.id}`));
-  return { business: orders.filter(o => !outsideIds.has(o.id)), outside: orders.filter(o => outsideIds.has(o.id)) };
+  return orders.filter(o => !outsideIds.has(o.id));
 }
 
 export interface Figures {
