@@ -169,10 +169,12 @@ export default function CostFormModal({ open, initial, data, rawById, recipesByI
     const chosenItems = items.filter(m => m.materialId);
     if (chosenItems.some(m => !(Number(m.qty) > 0))) { toast.error('הכמות של חומר גלם חייבת להיות גדולה מ-0'); return; }
     if (new Set(chosenItems.map(m => m.materialId)).size !== chosenItems.length) { toast.error('אותו חומר גלם נבחר פעמיים'); return; }
-    if (chosen.some(p => parseNum(recipeTimes[p.recipeId] ?? '') != null && !(Number(recipeTimes[p.recipeId]) >= 0))) { toast.error('זמן העבודה של מתכון לא תקין'); return; }
+    // The chosen recipes and, for a recipe with layers, each of its layers.
+    const timeIds = [...new Set(chosen.flatMap(p => [p.recipeId, ...(recipesById.get(p.recipeId)?.שכבות ?? []).map(l => l.שכבה_id)]))];
+    if (timeIds.some(id => parseNum(recipeTimes[id] ?? '') != null && !(Number(recipeTimes[id]) >= 0))) { toast.error('זמן העבודה של מתכון לא תקין'); return; }
     // Only recipes whose time was changed here — the time belongs to the recipe.
-    const changedTimes = chosen
-      .map(p => ({ מתכון_id: p.recipeId, דקות: Number(recipeTimes[p.recipeId]) > 0 ? Math.round(Number(recipeTimes[p.recipeId]) * 100) / 100 : null }))
+    const changedTimes = timeIds
+      .map(id => ({ מתכון_id: id, דקות: Number(recipeTimes[id]) > 0 ? Math.round(Number(recipeTimes[id]) * 100) / 100 : null }))
       .filter(t => t.דקות !== (recipesById.get(t.מתכון_id)?.זמן_עבודה_דקות ?? null));
 
     const [type, id] = targetKey ? targetKey.split(':') : [null, null];
@@ -303,6 +305,22 @@ export default function CostFormModal({ open, initial, data, rawById, recipesByI
                       <button type="button" className="underline" style={{ color: C.brand }} onClick={() => setShowLines(s => (s === i ? null : i))}>
                         {showLines === i ? 'הסתרת פירוט' : 'פירוט רכיבים'}
                       </button>
+                    </div>
+                  )}
+                  {data.recipeLaborReady && (recipesById.get(p.recipeId)?.שכבות?.length ?? 0) > 0 && (
+                    <div className="rounded-lg p-2 space-y-1" style={{ backgroundColor: C.soft }}>
+                      <div className="text-[11px]" style={{ color: C.sub }}>זמן עבודה לכל שכבה (דקות, לכמות שבמתכון השכבה)</div>
+                      {recipesById.get(p.recipeId)!.שכבות!.map(l => {
+                        const layerName = recipesById.get(l.שכבה_id)?.שם_מתכון ?? '';
+                        return (
+                          <label key={l.שכבה_id} className="flex items-center justify-between gap-2 text-xs" style={{ color: C.text }}>
+                            <span>{layerName}{l.כמות_אצוות !== 1 && <span style={{ color: C.faint }}> ×{l.כמות_אצוות}</span>}</span>
+                            <input type="number" min={0} step={1} value={recipeTimes[l.שכבה_id] ?? ''} aria-label={`זמן עבודה לשכבה ${layerName}`}
+                              onChange={e => setRecipeTimes(t => ({ ...t, [l.שכבה_id]: e.target.value }))}
+                              className="w-20 px-2 py-1 rounded-md border border-[#E8DED2] bg-white tabular-nums focus:outline-none focus:border-[#C9A46A]" />
+                          </label>
+                        );
+                      })}
                     </div>
                   )}
                   {part && rc && showLines === i && (
