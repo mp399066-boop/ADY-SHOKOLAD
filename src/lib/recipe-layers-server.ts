@@ -117,7 +117,7 @@ export async function saveRecipeLayers(supabase: SupabaseClient, parentId: strin
 type SourceRecipe = {
   id: string; שם_מתכון: string; כמות_תוצר: number; הערות: string | null;
   יחידת_תפוקה?: string | null; זמן_עבודה_דקות?: number | null;
-  רכיבי_מתכון: { חומר_גלם_id: string | null; כמות_נדרשת: number; יחידת_מידה: string }[] | null;
+  רכיבי_מתכון: { id: string; חומר_גלם_id: string | null; כמות_נדרשת: number; יחידת_מידה: string }[] | null;
 };
 
 /** The columns a copy takes. No product link and no import code — those belong to the original. */
@@ -136,6 +136,8 @@ function copyFields(r: SourceRecipe, id: string, name: string) {
  */
 export async function duplicateRecipe(
   supabase: SupabaseClient, sourceId: string, name: string | ((source: string) => string),
+  /** Source line id → quantity to use in the copy instead of the original's. */
+  quantities?: Map<string, number>,
 ): Promise<{ id: string } | { notFound: true } | { error: DbError }> {
   const all = await loadRecipeLayers(supabase);
   if (all.error) return { error: all.error };
@@ -143,7 +145,7 @@ export async function duplicateRecipe(
 
   const { data, error } = await supabase
     .from('מתכונים')
-    .select('*, רכיבי_מתכון(חומר_גלם_id, כמות_נדרשת, יחידת_מידה)')
+    .select('*, רכיבי_מתכון(id, חומר_גלם_id, כמות_נדרשת, יחידת_מידה)')
     .in('id', [sourceId, ...layers.map(l => l.שכבה_id)]);
   if (error) return { error };
   const byId = new Map((data as unknown as SourceRecipe[]).map(r => [r.id, r]));
@@ -163,7 +165,7 @@ export async function duplicateRecipe(
   });
 
   const ingredients = copies.flatMap(c => (c.from.רכיבי_מתכון ?? []).map(i => ({
-    מתכון_id: c.id, חומר_גלם_id: i.חומר_גלם_id, כמות_נדרשת: i.כמות_נדרשת, יחידת_מידה: i.יחידת_מידה,
+    מתכון_id: c.id, חומר_גלם_id: i.חומר_גלם_id, כמות_נדרשת: quantities?.get(i.id) ?? i.כמות_נדרשת, יחידת_מידה: i.יחידת_מידה,
   })));
   const ins = await supabase.from('מתכונים').insert(copies.map(c => copyFields(c.from, c.id, c.name)));
   if (ins.error) return { error: ins.error };

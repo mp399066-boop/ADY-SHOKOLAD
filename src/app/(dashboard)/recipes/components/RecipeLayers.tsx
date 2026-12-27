@@ -13,7 +13,7 @@ import IngredientList from './IngredientList';
 
 /** The recipes a cake is made of, each opening in place under the cake. */
 export default function RecipeLayers({
-  parent, recipesById, parentsOf, materials, openIds, onToggle, onEditRecipe, onNewLayer, onEditMaterial, onChanged, onSeparated,
+  parent, recipesById, parentsOf, materials, openIds, onToggle, onEditRecipe, onNewLayer, onEditMaterial, onChanged, onLayerSaved,
 }: {
   parent: Recipe;
   recipesById: Map<string, Recipe>;
@@ -22,34 +22,15 @@ export default function RecipeLayers({
   /** Open rows; a layer's key is `<cake id>:<layer id>`. */
   openIds: Set<string>;
   onToggle: (key: string) => void;
-  onEditRecipe: (r: Recipe) => void;
+  /** cake = the recipe is edited as a layer of it. */
+  onEditRecipe: (r: Recipe, cake?: Recipe) => void;
   onNewLayer: (parent: Recipe) => void;
   onEditMaterial: (id: string) => void;
   onChanged: () => Promise<unknown>;
-  /** A shared layer became this cake's own copy (id of the copy). */
-  onSeparated: (id: string) => Promise<unknown>;
+  /** A layer's quantities were saved; the id is new when it became this cake's own copy. */
+  onLayerSaved: (layerId: string, savedId: string) => Promise<unknown>;
 }) {
-  const [separating, setSeparating] = useState<string | null>(null);
   const layers = parent.שכבות ?? [];
-
-  const separate = async (layerId: string) => {
-    setSeparating(layerId);
-    try {
-      const res = await fetch(`/api/recipes/${layerId}/duplicate`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ בתוך_מתכון_id: parent.id }),
-      });
-      const json = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(json.error || 'הפרדת השכבה נכשלה');
-      await onSeparated(json.data.id);
-      toast.success('נוצר עותק נפרד — עכשיו אפשר לשנות כמויות רק כאן');
-    } catch (err: unknown) {
-      toast.error(err instanceof Error ? err.message : 'הפרדת השכבה נכשלה');
-    } finally {
-      setSeparating(null);
-    }
-  };
 
   return (
     <div className="mb-3">
@@ -94,18 +75,15 @@ export default function RecipeLayers({
                 {isOpen && (
                   <div className="px-3 pb-3 pt-1 space-y-2">
                     {others.length > 0 && (
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs px-2.5 py-2 rounded-lg" style={{ backgroundColor: '#FBF0E4', color: '#8B5E34', border: '1px solid #EDCF98' }}>
-                        <span>השכבה נמצאת גם ב: {others.map(p => p.שם_מתכון).join(', ')}. שינוי בכמויות כאן ישנה גם שם.</span>
-                        <Button size="sm" variant="outline" onClick={() => void separate(layer.id)} loading={separating === layer.id}>
-                          עותק נפרד למתכון הזה
-                        </Button>
-                      </div>
+                      <p className="text-xs px-2.5 py-2 rounded-lg" style={{ backgroundColor: '#FAF7F0', color: '#6B4A2D', border: '1px solid #E8DED2' }}>
+                        השכבה נמצאת גם ב: {others.map(p => p.שם_מתכון).join(', ')}. שינוי כאן יישמר רק ב{parent.שם_מתכון}, ובשמירה אפשר לבחור לעדכן בכולם.
+                      </p>
                     )}
                     <div className="flex items-center justify-between gap-2">
                       <LayerAmount parentId={parent.id} layerId={layer.id} amount={link.כמות_אצוות} onSaved={onChanged} />
-                      <ActionBtn title="עריכת השכבה — שם, הוספת והסרת חומרי גלם" onClick={() => onEditRecipe(layer)} icon={<IconEdit className="w-4 h-4" />} />
+                      <ActionBtn title="עריכת השכבה — שם, הוספת והסרת חומרי גלם" onClick={() => onEditRecipe(layer, parent)} icon={<IconEdit className="w-4 h-4" />} />
                     </div>
-                    <IngredientList recipe={layer} title="חומרי גלם בשכבה" materials={materials} onEditMaterial={onEditMaterial} onSaved={onChanged} />
+                    <IngredientList recipe={layer} cake={parent} title="חומרי גלם בשכבה" materials={materials} onEditMaterial={onEditMaterial} onSaved={id => onLayerSaved(layer.id, id)} />
                   </div>
                 )}
               </div>

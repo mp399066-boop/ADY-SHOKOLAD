@@ -183,13 +183,63 @@ describe('recipes API', () => {
     expect(db.t['רכיבי_מתכון']).toHaveLength(4);
   });
 
-  it('separates a shared layer for one cake only', async () => {
-    db.t['שכבות_מתכון'].push(link(43, LOG, CREAM, 2, 0));
-    const { data: { id } } = await (await DUPLICATE(req({ בתוך_מתכון_id: LOG }), at(CREAM))).json();
-    expect(layersOf(LOG)).toMatchObject([{ שכבה_id: id, כמות_אצוות: 2 }]);
-    expect(layersOf(CAKE)[1].שכבה_id).toBe(CREAM);
-    expect(named('קרמו – לוג').id).toBe(id);
-    expect((await DUPLICATE(req({ בתוך_מתכון_id: LOG }), at(CREAM))).status).toBe(404); // second click
+  describe('editing a layer that is used elsewhere', () => {
+    const edit = (qty: number, extra: Row = {}) =>
+      QUANTITIES(req({ רכיבים: [{ id: uid(34), כמות_נדרשת: qty }], בתוך_מתכון_id: LOG, ...extra }), at(CREAM));
+    beforeEach(() => {
+      db.t['שכבות_מתכון'].push(link(43, LOG, CREAM, 2, 0));
+      db.t['עלויות_מוצרים'] = [
+        { id: uid(51), שם: 'לוג', סוג_יעד: null, יעד_id: null, מתכון_id: CREAM },
+        { id: uid(52), שם: 'אופרה', סוג_יעד: null, יעד_id: null, מתכון_id: CREAM },
+      ];
+      db.t['מתכוני_עלות'] = [{ id: uid(61), עלות_id: uid(51), מתכון_id: CREAM }, { id: uid(62), עלות_id: uid(52), מתכון_id: CREAM }];
+    });
+
+    it('asks first, and changes nothing until answered', async () => {
+      const res = await edit(999);
+      expect(res.status).toBe(409);
+      expect(await res.json()).toMatchObject({ code: 'layer_shared', others: ['ויטרינה', 'אופרה'] });
+      expect(linesOf(CREAM)[0].כמות_נדרשת).toBe(300);
+      expect(db.t['מתכונים']).toHaveLength(4);
+    });
+    it('here: only this cake — and its own cost row — get the change', async () => {
+      const { id } = await (await edit(999, { היקף: 'here' })).json();
+      expect(id).not.toBe(CREAM);
+      expect(linesOf(id)[0].כמות_נדרשת).toBe(999);
+      expect(linesOf(CREAM)[0].כמות_נדרשת).toBe(300);
+      expect(layersOf(LOG)).toMatchObject([{ שכבה_id: id, כמות_אצוות: 2 }]);
+      expect(layersOf(CAKE)[1].שכבה_id).toBe(CREAM);
+      expect(db.t['מתכוני_עלות'].map(l => l.מתכון_id)).toEqual([id, CREAM]);
+      expect(db.t['עלויות_מוצרים'].map(l => l.מתכון_id)).toEqual([id, CREAM]);
+      // The copy is this cake's alone now: the next change just saves.
+      const again = await QUANTITIES(req({ רכיבים: [{ id: linesOf(id)[0].id, כמות_נדרשת: 5 }], בתוך_מתכון_id: LOG }), at(id));
+      expect(again.status).toBe(200);
+      expect(db.t['מתכונים']).toHaveLength(5);
+      expect((await edit(1, { היקף: 'here' })).status).toBe(409); // stale second click
+    });
+    it('all: the layer itself changes, no copy is made', async () => {
+      expect((await edit(999, { היקף: 'all' })).status).toBe(200);
+      expect(linesOf(CREAM)[0].כמות_נדרשת).toBe(999);
+      expect(db.t['מתכונים']).toHaveLength(4);
+    });
+    it('a failed separation leaves everything as it was', async () => {
+      for (const table of ['שכבות_מתכון', 'מתכוני_עלות']) {
+        db.failUpdate = table;
+        expect((await edit(999, { היקף: 'here' })).status).toBe(500);
+      }
+      db.failUpdate = null;
+      expect(linesOf(CREAM)[0].כמות_נדרשת).toBe(300);
+      expect(db.t['מתכוני_עלות'].map(l => l.מתכון_id)).toEqual([CREAM, CREAM]);
+    });
+    it('full edit follows the same rule', async () => {
+      const put = (extra: Row) => PUT(req({ שם_מתכון: 'קרמו', כמות_תוצר: 1, הערות: '', בתוך_מתכון_id: LOG,
+        רכיבים: [{ id: uid(34), חומר_גלם_id: FLOUR, כמות_נדרשת: 7, יחידת_מידה: 'גרם' }], ...extra }), at(CREAM));
+      expect((await put({})).status).toBe(409);
+      const { id } = await (await put({ היקף: 'here' })).json();
+      expect(linesOf(id)).toMatchObject([{ חומר_גלם_id: FLOUR, כמות_נדרשת: 7 }]);
+      expect(linesOf(CREAM)).toMatchObject([{ חומר_גלם_id: CHOC, כמות_נדרשת: 300 }]);
+      expect(named('קרמו – לוג').id).toBe(id);
+    });
   });
 
   it('quantities: rejects zero and another recipe’s line', async () => {
