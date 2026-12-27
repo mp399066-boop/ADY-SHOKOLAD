@@ -35,7 +35,7 @@ function AmountInput({ label, value, onSave }: { label: string; value: number; o
 
   return (
     <input type="number" inputMode="decimal" min="0" step="0.01" aria-label={label} placeholder="0" disabled={saving}
-      className="w-24 h-11 sm:h-9 px-2 text-sm text-right tabular-nums rounded-lg border border-[#E8DED2] bg-white focus:outline-none focus:border-[#C9A46A] disabled:opacity-50"
+      className="w-20 h-11 sm:h-9 px-2 text-sm text-right tabular-nums rounded-lg border border-[#E8DED2] bg-white focus:outline-none focus:border-[#C9A46A] disabled:opacity-50"
       value={draft ?? (value || '')} onChange={e => setDraft(e.target.value)} onBlur={commit}
       onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); }} />
   );
@@ -98,7 +98,7 @@ export default function CoursesIncomeCard({ year, expenses }: { year: number; ex
   const summaryRow = (label: string, get: (c: CoursesColumn) => number, color: (n: number) => string, total = false) => (
     <tr style={total ? TOTAL_ROW_STYLE : { borderTop: `1px solid ${C.border}`, backgroundColor: C.soft }}>
       <Td className={`${STICKY} font-semibold`} style={{ backgroundColor: total ? C.totalBg : C.soft }}>{label}</Td>
-      {columns.map(c => <Td key={c.key} className="font-semibold tabular-nums" style={{ color: get(c) ? color(get(c)) : C.faint }}>{signed(get(c))}</Td>)}
+      {columns.map(c => <Td key={c.key} className="!px-2 font-semibold tabular-nums" style={{ color: get(c) ? color(get(c)) : C.faint }}>{signed(get(c))}</Td>)}
     </tr>
   );
 
@@ -124,7 +124,7 @@ export default function CoursesIncomeCard({ year, expenses }: { year: number; ex
             <thead style={THEAD_STYLE}>
               <tr>
                 <th className={`${STICKY} px-4 py-3`} style={THEAD_STYLE}><span className="sr-only">סעיף</span></th>
-                {columns.map(c => <Th key={c.key}>{c.label}</Th>)}
+                {columns.map(c => <Th key={c.key} className="!px-2">{c.label}</Th>)}
               </tr>
             </thead>
             <tbody>
@@ -132,11 +132,11 @@ export default function CoursesIncomeCard({ year, expenses }: { year: number; ex
                 <tr key={m} style={{ borderTop: `1px solid ${C.border}` }}>
                   <Td className={`${STICKY} font-medium`} style={{ backgroundColor: '#fff' }}>הכנסות {COURSES_METHOD_LABEL[m]}</Td>
                   {report.months.map(c => (
-                    <Td key={c.key} className="!px-1.5 !py-1.5">
+                    <Td key={c.key} className="!px-1 !py-1.5">
                       <AmountInput label={`הכנסות ${COURSES_METHOD_LABEL[m]} ${c.label}`} value={c.byMethod[m]} onSave={n => save(c.key, m, n)} />
                     </Td>
                   ))}
-                  <Td className="font-semibold tabular-nums" style={{ color: report.total.byMethod[m] ? C.text : C.faint }}>{money(report.total.byMethod[m])}</Td>
+                  <Td className="!px-2 font-semibold tabular-nums" style={{ color: report.total.byMethod[m] ? C.text : C.faint }}>{money(report.total.byMethod[m])}</Td>
                 </tr>
               ))}
               {summaryRow('סה״כ הכנסות', c => c.income, () => C.green)}
