@@ -22,6 +22,7 @@ import { RawMaterialEditModal } from '@/components/inventory/RawMaterialEditModa
 import { expandIngredients, sumByMaterial } from '@/lib/recipe-layers';
 import IngredientList from './components/IngredientList';
 import RecipeLayers from './components/RecipeLayers';
+import LayerScopeModal, { type LayerScope } from './components/LayerScopeModal';
 import DuplicateCakeModal from './components/DuplicateCakeModal';
 import type { Recipe, Product, RawMaterial, Production, RecipeIngredient } from '@/types/database';
 
@@ -61,6 +62,9 @@ export default function RecipesPage() {
   // The new recipe is a layer of this cake.
   const [layerParent, setLayerParent] = useState<Recipe | null>(null);
   const [duplicateCake, setDuplicateCake] = useState<Recipe | null>(null);
+  // The recipe being edited was opened as a layer of this cake.
+  const [editingInCake, setEditingInCake] = useState<Recipe | null>(null);
+  const [sharedWith, setSharedWith] = useState<string[] | null>(null);
   // null → the recipe modal creates a new recipe; an id → it edits that one.
   const [editingRecipeId, setEditingRecipeId] = useState<string | null>(null);
   // Name of the recipe being duplicated (new-recipe modal pre-filled with a copy).
@@ -340,7 +344,8 @@ export default function RecipesPage() {
     setShowRecipeModal(true);
   };
 
-  const openEditRecipe = (r: Recipe) => {
+  const openEditRecipe = (r: Recipe, cake?: Recipe) => {
+    setEditingInCake(cake ?? null);
     const ings = (r as Recipe & { רכיבי_מתכון?: RecipeIngredient[] }).רכיבי_מתכון ?? [];
     setEditingRecipeId(r.id);
     setDuplicatingFrom(null);
@@ -361,7 +366,7 @@ export default function RecipesPage() {
     setShowRecipeModal(true);
   };
 
-  const handleSaveRecipe = async () => {
+  const handleSaveRecipe = async (scope?: LayerScope) => {
     if (!recipeForm.שם_מתכון.trim()) { toast.error('שם מתכון הוא שדה חובה'); return; }
     const chosenLayers = recipeForm.שכבות.filter(l => l.שכבה_id);
     if (chosenLayers.some(l => !(l.כמות_אצוות > 0))) { toast.error('כמות השכבה חייבת להיות גדולה מאפס'); return; }
@@ -376,7 +381,8 @@ export default function RecipesPage() {
               כמות_תוצר: recipeForm.כמות_תוצר,
               הערות: recipeForm.הערות,
               רכיבים: recipeForm.רכיבים,
-              שכבות: chosenLayers,
+              // A layer has no layers of its own; its edit applies to this cake unless 'all' is chosen.
+              ...(editingInCake ? { בתוך_מתכון_id: editingInCake.id, היקף: scope } : { שכבות: chosenLayers }),
             }),
           })
         : await fetch('/api/recipes', {
@@ -385,12 +391,15 @@ export default function RecipesPage() {
             body: JSON.stringify({ ...recipeForm, שכבות: chosenLayers, הורה_id: layerParent?.id ?? null }),
           });
       const json = await res.json();
+      if (json.code === 'layer_shared') { setSharedWith(json.others); return; }
+      setSharedWith(null);
       if (!res.ok) throw new Error(json.error);
       toast.success(editingRecipeId ? 'המתכון עודכן' : duplicatingFrom ? 'המתכון שוכפל' : layerParent ? 'השכבה נוספה' : 'מתכון נשמר');
       setShowRecipeModal(false);
       await fetchAll(true);
       // A new recipe opens right away, so its quantities can be adjusted in place.
       if (!editingRecipeId && json.data?.id) setFocusId(json.data.id);
+      else if (editingInCake && json.id !== editingRecipeId) setFocusId(json.id);
     } catch (err: unknown) {
       toast.error(err instanceof Error ? err.message : 'שגיאה');
     } finally {
@@ -720,7 +729,7 @@ export default function RecipesPage() {
                             onNewLayer={openNewLayer}
                             onEditMaterial={setEditMaterialId}
                             onChanged={() => fetchAll(true)}
-                            onSeparated={async id => { await fetchAll(true); setFocusId(id); }}
+                            onLayerSaved={async (layerId, savedId) => { await fetchAll(true); if (savedId !== layerId) setFocusId(savedId); }}
                           />
                         )}
 
@@ -876,7 +885,7 @@ export default function RecipesPage() {
 
           <div className="flex gap-3 justify-end pt-2">
             <Button variant="outline" onClick={() => setShowRecipeModal(false)}>ביטול</Button>
-            <Button onClick={handleSaveRecipe} loading={saving}>{editingRecipeId ? 'שמור שינויים' : 'שמור מתכון'}</Button>
+            <Button onClick={() => void handleSaveRecipe()} loading={saving}>{editingRecipeId ? 'שמור שינויים' : 'שמור מתכון'}</Button>
           </div>
         </div>
       </Modal>
@@ -895,6 +904,14 @@ export default function RecipesPage() {
         {...(recipesById.get(confirmId ?? '')?.שכבות?.length
           ? { description: 'המתכון יימחק. השכבות שלו לא יימחקו ויופיעו ברשימת המתכונים. האם להמשיך?' }
           : {})}
+      />
+
+      <LayerScopeModal
+        others={sharedWith}
+        cakeName={editingInCake?.שם_מתכון ?? ''}
+        saving={saving}
+        onChoose={scope => void handleSaveRecipe(scope)}
+        onClose={() => { if (!saving) setSharedWith(null); }}
       />
 
       <DuplicateCakeModal

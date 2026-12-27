@@ -161,7 +161,10 @@ export async function GET(req: NextRequest) {
   type RecipeEntry = { כמות_תוצר: number; ingredients: IngRow[] };
   const productToRecipe = new Map<string, RecipeEntry>();
 
-  for (const recipe of Array.from(recipeById.values())) {
+  // The last recipe of a product wins — a recipe with layers is the product's
+  // full recipe, so it goes after any other recipe linked to the same product.
+  const ordered = Array.from(recipeById.values()).sort((a, b) => Number(!!a.שכבות?.length) - Number(!!b.שכבות?.length));
+  for (const recipe of ordered) {
     if (!recipe.מוצר_id) continue;
     const ingredients: IngRow[] = expandIngredients<any>(recipe, recipeById).map((ing: any) => {
       const rm = ing.מלאי_חומרי_גלם as { id: string; שם_חומר_גלם: string; כמות_במלאי: number; יחידת_מידה: string } | null;

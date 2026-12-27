@@ -4,6 +4,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createAdminClient } from '@/lib/supabase/server';
 import { requireManagementUser, unauthorizedResponse } from '@/lib/auth/requireAuthorizedUser';
 import { dbErrorResponse, dbStepErrorResponse } from '@/lib/api-error';
+import { layerCopyName } from '@/lib/recipe-layers';
+import { layerScopeSchema, resolveLayerScope } from '@/lib/recipe-layer-scope';
 import { checkLayers, checkMaterials, recipeSchema, saveRecipeLayers } from '@/lib/recipe-layers-server';
 
 export async function DELETE(_req: NextRequest, props: { params: Promise<{ id: string }> }) {
@@ -16,6 +18,8 @@ export async function DELETE(_req: NextRequest, props: { params: Promise<{ id: s
   return NextResponse.json({ success: true });
 }
 
+const putSchema = recipeSchema.merge(layerScopeSchema);
+
 // Full recipe edit from the recipe card's "עריכה" button: name, yield,
 // notes, the ingredient lines (change material / quantity / unit, add,
 // remove) and the layers (migration 079). The production-target link is NOT touched here — it has its own
@@ -27,9 +31,9 @@ export async function PUT(req: NextRequest, props: { params: Promise<{ id: strin
   if (!auth) return unauthorizedResponse();
   const supabase = createAdminClient();
 
-  const parsed = recipeSchema.safeParse(await req.json().catch(() => null));
+  const parsed = putSchema.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return NextResponse.json({ error: parsed.error.issues[0]?.message ?? 'נתונים לא תקינים' }, { status: 400 });
-  const { שם_מתכון: name, כמות_תוצר: yieldQty, הערות: notes, רכיבים: lines, שכבות: layers } = parsed.data;
+  const { שם_מתכון: name, כמות_תוצר: yieldQty, הערות: notes, רכיבים: lines, שכבות: layers, ...scope } = parsed.data;
 
   const { data: recipe, error: rErr } = await supabase.from('מתכונים').select('id').eq('id', params.id).maybeSingle();
   if (rErr) return NextResponse.json({ error: 'טעינת המתכון נכשלה' }, { status: 500 });
@@ -41,18 +45,28 @@ export async function PUT(req: NextRequest, props: { params: Promise<{ id: strin
   ];
   for (const c of checks) if (!c.ok) return NextResponse.json({ error: c.error }, { status: c.status });
 
+  // A layer edited inside a cake: may first become that cake's own copy.
+  const target = await resolveLayerScope(supabase, params.id, scope);
+  if ('response' in target) return target.response;
+  const id = target.id;
+  let savedName = name;
+  if (target.copied) {
+    const { data: cake } = await supabase.from('מתכונים').select('שם_מתכון').eq('id', scope.בתוך_מתכון_id!).maybeSingle();
+    if (cake) savedName = layerCopyName(name, cake.שם_מתכון);
+  }
+
   // Existing lines of THIS recipe — a client-sent id that isn't one of them
   // is treated as a new line, never as a write to another recipe's row.
-  const { data: existing, error: eErr } = await supabase.from('רכיבי_מתכון').select('id').eq('מתכון_id', params.id);
+  const { data: existing, error: eErr } = await supabase.from('רכיבי_מתכון').select('id').eq('מתכון_id', id);
   if (eErr) return NextResponse.json({ error: 'טעינת רכיבי המתכון נכשלה' }, { status: 500 });
   const existingIds = new Set<string>((existing ?? []).map((r: { id: string }) => r.id));
 
   const { error: upErr } = await supabase
     .from('מתכונים')
-    .update({ שם_מתכון: name, כמות_תוצר: yieldQty, הערות: notes })
-    .eq('id', params.id);
+    .update({ שם_מתכון: savedName, כמות_תוצר: yieldQty, הערות: notes })
+    .eq('id', id);
   if (upErr) {
-    console.error('[recipes/put] recipe update failed', { recipe: params.id, code: upErr.code });
+    console.error('[recipes/put] recipe update failed', { recipe: id, code: upErr.code });
     return NextResponse.json({ error: 'שמירת המתכון נכשלה' }, { status: 500 });
   }
 
@@ -66,17 +80,17 @@ export async function PUT(req: NextRequest, props: { params: Promise<{ id: strin
         .update({ חומר_גלם_id: l.חומר_גלם_id, כמות_נדרשת: l.כמות_נדרשת, יחידת_מידה: l.יחידת_מידה })
         .eq('id', l.id);
       if (error) {
-        console.error('[recipes/put] ingredient update failed', { recipe: params.id, code: error.code });
+        console.error('[recipes/put] ingredient update failed', { recipe: id, code: error.code });
         return NextResponse.json({ error: 'עדכון רכיבי המתכון נכשל' }, { status: 500 });
       }
     } else {
-      toInsert.push({ מתכון_id: params.id, חומר_גלם_id: l.חומר_גלם_id, כמות_נדרשת: l.כמות_נדרשת, יחידת_מידה: l.יחידת_מידה });
+      toInsert.push({ מתכון_id: id, חומר_גלם_id: l.חומר_גלם_id, כמות_נדרשת: l.כמות_נדרשת, יחידת_מידה: l.יחידת_מידה });
     }
   }
   if (toInsert.length) {
     const { error } = await supabase.from('רכיבי_מתכון').insert(toInsert);
     if (error) {
-      console.error('[recipes/put] ingredient insert failed', { recipe: params.id, code: error.code });
+      console.error('[recipes/put] ingredient insert failed', { recipe: id, code: error.code });
       return NextResponse.json({ error: 'הוספת רכיבים למתכון נכשלה' }, { status: 500 });
     }
   }
@@ -84,19 +98,19 @@ export async function PUT(req: NextRequest, props: { params: Promise<{ id: strin
   if (toDelete.length) {
     const { error } = await supabase.from('רכיבי_מתכון').delete().in('id', toDelete);
     if (error) {
-      console.error('[recipes/put] ingredient delete failed', { recipe: params.id, code: error.code });
+      console.error('[recipes/put] ingredient delete failed', { recipe: id, code: error.code });
       return NextResponse.json({ error: 'הסרת רכיבים מהמתכון נכשלה' }, { status: 500 });
     }
   }
 
   if (layers) {
-    const layerError = await saveRecipeLayers(supabase, params.id, layers);
+    const layerError = await saveRecipeLayers(supabase, id, layers);
     if (layerError) return dbStepErrorResponse(layerError, 'recipes/put', 'שמירת השכבות נכשלה');
   }
 
-  console.log('[recipes/put] recipe:', params.id, '| lines:', lines.length,
+  console.log('[recipes/put] recipe:', id, '| lines:', lines.length,
     '| added:', toInsert.length, '| removed:', toDelete.length, '| by:', auth.email);
-  return NextResponse.json({ success: true });
+  return NextResponse.json({ success: true, id });
 }
 
 // Manual recipe → production-target link / unlink. Used by the recipe

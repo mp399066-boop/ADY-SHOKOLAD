@@ -5,15 +5,19 @@ import toast from 'react-hot-toast';
 import { Button } from '@/components/ui/Button';
 import { IconEdit } from '@/components/icons';
 import { BRAND } from '@/constants/theme';
+import LayerScopeModal, { type LayerScope } from './LayerScopeModal';
 import type { RawMaterial, Recipe } from '@/types/database';
 
 /** A recipe's raw materials, with the quantities editable in place. */
-export default function IngredientList({ recipe, title, materials, onEditMaterial, onSaved }: {
+export default function IngredientList({ recipe, cake, title, materials, onEditMaterial, onSaved }: {
   recipe: Recipe;
+  /** Set when the recipe is shown as a layer of this cake. */
+  cake?: Recipe;
   title: string;
   materials: RawMaterial[];
   onEditMaterial: (id: string) => void;
-  onSaved: () => Promise<unknown>;
+  /** Gets the id of the recipe that was changed — a new one when the layer became the cake's own copy. */
+  onSaved: (id: string) => Promise<unknown>;
 }) {
   // ingredient row id → the text being typed; only rows that were touched.
   const [draft, setDraft] = useState<Record<string, string>>({});
@@ -21,20 +25,28 @@ export default function IngredientList({ recipe, title, materials, onEditMateria
   const ings = recipe.רכיבי_מתכון ?? [];
   const changed = ings.filter(i => draft[i.id] !== undefined && Number(draft[i.id]) !== Number(i.כמות_נדרשת));
 
-  const save = async () => {
+  // The layer is used elsewhere too — ask where the change applies.
+  const [others, setOthers] = useState<string[] | null>(null);
+
+  const save = async (scope?: LayerScope) => {
     if (changed.some(i => !(Number(draft[i.id]) > 0))) { toast.error('הכמות חייבת להיות גדולה מאפס'); return; }
     setSaving(true);
     try {
       const res = await fetch(`/api/recipes/${recipe.id}/quantities`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ רכיבים: changed.map(i => ({ id: i.id, כמות_נדרשת: Number(draft[i.id]) })) }),
+        body: JSON.stringify({
+          רכיבים: changed.map(i => ({ id: i.id, כמות_נדרשת: Number(draft[i.id]) })),
+          ...(cake ? { בתוך_מתכון_id: cake.id, היקף: scope } : {}),
+        }),
       });
       const json = await res.json().catch(() => ({}));
+      if (json.code === 'layer_shared') { setOthers(json.others); return; }
+      setOthers(null);
       if (!res.ok) throw new Error(json.error || 'שמירת הכמויות נכשלה');
-      await onSaved();
+      await onSaved(json.id ?? recipe.id);
       setDraft({});
-      toast.success('הכמויות עודכנו');
+      toast.success(scope === 'all' ? 'הכמויות עודכנו בכל המתכונים' : scope === 'here' && cake ? `הכמויות עודכנו רק ב${cake.שם_מתכון}` : 'הכמויות עודכנו');
     } catch (err: unknown) {
       toast.error(err instanceof Error ? err.message : 'שמירת הכמויות נכשלה');
     } finally {
@@ -98,6 +110,11 @@ export default function IngredientList({ recipe, title, materials, onEditMateria
           <Button size="sm" variant="outline" onClick={() => setDraft({})} disabled={saving}>ביטול</Button>
           <Button size="sm" onClick={() => void save()} loading={saving}>שמירת כמויות</Button>
         </div>
+      )}
+
+      {cake && (
+        <LayerScopeModal others={others} cakeName={cake.שם_מתכון} saving={saving}
+          onChoose={scope => void save(scope)} onClose={() => { if (!saving) setOthers(null); }} />
       )}
     </div>
   );
