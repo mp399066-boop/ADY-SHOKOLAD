@@ -16,7 +16,7 @@ const MORNING_API_BASE = 'https://api.greeninvoice.co.il/api/v1';
 // Morning retired /account/token (Oct 2026) — tokens now come from its OAuth endpoint.
 const MORNING_TOKEN_URL = 'https://api.morning.co/idp/v1/oauth/token';
 
-async function getMorningToken(): Promise<string> {
+export async function getMorningToken(): Promise<string> {
   const apiId = process.env.MORNING_API_ID ?? '';
   const apiSecret = process.env.MORNING_API_SECRET ?? '';
   if (!apiId || !apiSecret) throw new Error('שירות מורנינג אינו מוגדר (MORNING_API_ID / MORNING_API_SECRET)');

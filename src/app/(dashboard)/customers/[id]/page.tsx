@@ -10,6 +10,7 @@ import { Tabs } from '@/components/ui/Tabs';
 import { PageLoading } from '@/components/ui/LoadingSpinner';
 import { Input, Select, Textarea } from '@/components/ui/Input';
 import { IconWhatsApp, IconEdit, IconChevronLeft, IconPlus } from '@/components/icons';
+import { CustomerOrdersModal } from '@/components/customers/CustomerOrdersModal';
 import { CustomerCommunication } from '@/components/CustomerCommunication';
 import { formatDate, formatCurrency } from '@/lib/utils';
 import { balanceShown, vatAddedOnTop, type PaymentLike } from '@/lib/order-balance';
@@ -287,6 +288,7 @@ export default function CustomerDetailPage() {
   const [invoiceView, setInvoiceView] = useState<Invoice | null>(null);
   const [invoiceOrder, setInvoiceOrder] = useState<InvoiceOrderData | null>(null);
   const [invoiceLoading, setInvoiceLoading] = useState(false);
+  const [ordersModalOpen, setOrdersModalOpen] = useState(false);
   const [creditBalance, setCreditBalance] = useState(0);
   const [creditTransactions, setCreditTransactions] = useState<CustomerCredit[]>([]);
   const [creditLoading, setCreditLoading] = useState(true);
@@ -316,6 +318,13 @@ export default function CustomerDetailPage() {
       .then(j => { if (j?.data?.logo_url) setBusinessLogoUrl(j.data.logo_url); })
       .catch(() => {});
   }, []);
+
+  const reloadCustomer = async () => {
+    const res = await fetch(`/api/customers/${id}`);
+    const json = await res.json().catch(() => null);
+    if (res.ok && json?.data) setCustomer(json.data);
+    else toast.error('הנתונים לא התרעננו — יש לרענן את הדף');
+  };
 
   const openInvoiceView = async (inv: Invoice) => {
     setInvoiceView(inv);
@@ -464,6 +473,9 @@ export default function CustomerDetailPage() {
 
   return (
     <>
+    {ordersModalOpen && (
+      <CustomerOrdersModal customer={customer} onClose={() => setOrdersModalOpen(false)} onIssued={reloadCustomer} />
+    )}
     <div className="max-w-6xl space-y-6">
 
       {/* ── 1. back link ── */}
@@ -879,12 +891,20 @@ export default function CustomerDetailPage() {
               title="הזמנות"
               subtitle={`${customer.הזמנות.length} הזמנות בסך הכל, כולל הזמנות שהושלמו וארכיון`}
               action={
-                <Link href={`/orders/new?customerId=${id}`}>
-                  <Button size="sm" variant="outline">
-                    <IconPlus className="w-3.5 h-3.5" />
-                    הזמנה
-                  </Button>
-                </Link>
+                <div className="flex flex-wrap justify-end gap-2">
+                  {customer.הזמנות.length > 0 && (
+                    <Button size="sm" variant="outline" onClick={() => setOrdersModalOpen(true)}>
+                      <IFile className="w-3.5 h-3.5" />
+                      סיכום / חשבונית מרוכזת
+                    </Button>
+                  )}
+                  <Link href={`/orders/new?customerId=${id}`}>
+                    <Button size="sm" variant="outline">
+                      <IconPlus className="w-3.5 h-3.5" />
+                      הזמנה
+                    </Button>
+                  </Link>
+                </div>
               }
             />
             {customer.הזמנות.length === 0 ? (
