@@ -5,6 +5,8 @@ import { createAdminClient } from '@/lib/supabase/server';
 import { requireManagementUser, unauthorizedResponse } from '@/lib/auth/requireAuthorizedUser';
 import { recordStockMovement } from '@/lib/inventory-movements';
 import { dbErrorResponse, dbErrorDetail } from '@/lib/api-error';
+import { expandIngredients, sumByMaterial, type RecipeLayer } from '@/lib/recipe-layers';
+import { loadRecipeLayers } from '@/lib/recipe-layers-server';
 
 // In-memory idempotency store — same pattern as /api/orders/create-full.
 // A kitchen tablet on a flaky connection can show a network error for a
@@ -76,6 +78,7 @@ export async function POST(req: NextRequest) {
     production_target_type: 'sale_product' | 'petit_four';
     production_target_id: string | null;
     רכיבי_מתכון: IngredientRow[];
+    שכבות?: RecipeLayer[];
   };
 
   // SELECT must include the new polymorphic columns so the loop below
@@ -105,30 +108,46 @@ export async function POST(req: NextRequest) {
     recipes = (data ?? []) as RecipeRow[];
   }
 
+  // Layers (migration 079): a cake uses up the raw materials of its layers as
+  // well. If they can't be loaded, stop — recording would under-deduct.
+  const layers = await loadRecipeLayers(supabase);
+  if (layers.error) return dbErrorResponse(layers.error, 'production');
+  recipes = recipes.map(r => ({ ...r, שכבות: layers.byParent.get(r.id) ?? [] }));
+  const layerIds = [...new Set(recipes.flatMap(r => (r.שכבות ?? []).map(l => l.שכבה_id)))];
+  const layerById = new Map<string, RecipeRow>();
+  if (layerIds.length) {
+    const { data, error } = await supabase.from('מתכונים').select(recipeColumns).in('id', layerIds);
+    if (error) return dbErrorResponse(error, 'production');
+    for (const l of (data ?? []) as RecipeRow[]) layerById.set(l.id, l);
+  }
+
   // ── Pre-check: stock and unit compatibility ─────────────────────────────
   // Recipe-direct: multiplier = batches (כמות_נדרשת is per-batch)
   // Legacy:        multiplier = batches / recipe.כמות_תוצר (units mode)
+  // One line per raw material, so the same chocolate in three layers is
+  // checked against the stock — and deducted — once, for the full amount.
+  const needs = sumByMaterial(recipes.flatMap(recipe => {
+    const multiplier = body.מתכון_id ? batches : batches / (recipe.כמות_תוצר || 1);
+    return expandIngredients(recipe, layerById).map(ing => ({ ...ing, כמות_נדרשת: ing.כמות_נדרשת * multiplier }));
+  }));
   const insufficiency: string[] = [];
   const unitMismatch: string[] = [];
 
-  for (const recipe of recipes) {
-    const multiplier = body.מתכון_id ? batches : batches / (recipe.כמות_תוצר || 1);
-    for (const ing of recipe.רכיבי_מתכון ?? []) {
-      const mat = ing.מלאי_חומרי_גלם;
-      if (!mat) continue;
-      if (ing.יחידת_מידה !== mat.יחידת_מידה) {
-        unitMismatch.push(
-          `${mat.שם_חומר_גלם}: יחידות לא תואמות — מתכון: ${ing.יחידת_מידה}, מלאי: ${mat.יחידת_מידה}`,
-        );
-        continue;
-      }
-      const required = ing.כמות_נדרשת * multiplier;
-      const available = Number(mat.כמות_במלאי) || 0;
-      if (required > available) {
-        insufficiency.push(
-          `אין מספיק מלאי עבור: ${mat.שם_חומר_גלם}. נדרש ${required.toFixed(3)} ${ing.יחידת_מידה}, קיים ${available} ${mat.יחידת_מידה}`,
-        );
-      }
+  for (const ing of needs) {
+    const mat = ing.מלאי_חומרי_גלם;
+    if (!mat) continue;
+    if (ing.יחידת_מידה !== mat.יחידת_מידה) {
+      unitMismatch.push(
+        `${mat.שם_חומר_גלם}: יחידות לא תואמות — מתכון: ${ing.יחידת_מידה}, מלאי: ${mat.יחידת_מידה}`,
+      );
+      continue;
+    }
+    const required = ing.כמות_נדרשת;
+    const available = Number(mat.כמות_במלאי) || 0;
+    if (required > available) {
+      insufficiency.push(
+        `אין מספיק מלאי עבור: ${mat.שם_חומר_גלם}. נדרש ${required.toFixed(3)} ${ing.יחידת_מידה}, קיים ${available} ${mat.יחידת_מידה}`,
+      );
     }
   }
 
@@ -268,39 +287,35 @@ export async function POST(req: NextRequest) {
   });
 
   // ── Deduct raw materials and record movements ───────────────────────────
-  for (const recipe of recipes) {
-    const multiplier = body.מתכון_id ? batches : batches / (recipe.כמות_תוצר || 1);
-    for (const ing of recipe.רכיבי_מתכון ?? []) {
-      const mat = ing.מלאי_חומרי_גלם;
-      if (!mat) continue;
-      if (ing.יחידת_מידה !== mat.יחידת_מידה) continue;
+  const recipeNames = recipes.map(r => r.שם_מתכון).join(' / ') || '—';
+  for (const ing of needs) {
+    const mat = ing.מלאי_חומרי_גלם;
+    if (!mat) continue;
 
-      const deduction = ing.כמות_נדרשת * multiplier;
-      const before = Number(mat.כמות_במלאי) || 0;
-      // No clamping at 0 (Sep 2026, matching the order-inventory policy):
-      // the pre-check above already blocks the common case, but a race
-      // between that check and this write (two production runs against the
-      // same raw material at once) must still show the true shortfall
-      // instead of silently rounding it away to zero.
-      const after = before - deduction;
+    const before = Number(mat.כמות_במלאי) || 0;
+    // No clamping at 0 (Sep 2026, matching the order-inventory policy):
+    // the pre-check above already blocks the common case, but a race
+    // between that check and this write (two production runs against the
+    // same raw material at once) must still show the true shortfall
+    // instead of silently rounding it away to zero.
+    const after = before - ing.כמות_נדרשת;
 
-      await supabase
-        .from('מלאי_חומרי_גלם')
-        .update({ כמות_במלאי: after })
-        .eq('id', ing.חומר_גלם_id);
+    await supabase
+      .from('מלאי_חומרי_גלם')
+      .update({ כמות_במלאי: after })
+      .eq('id', ing.חומר_גלם_id);
 
-      await recordStockMovement(supabase, {
-        itemKind:   'חומר_גלם',
-        itemId:     ing.חומר_גלם_id,
-        itemName:   mat.שם_חומר_גלם,
-        before,
-        after,
-        sourceKind: 'מערכת',
-        sourceId:   production.id,
-        notes:      `הורדת חומר גלם עבור ייצור מתכון: ${recipe.שם_מתכון || '—'}`,
-        createdBy:  auth.email,
-      });
-    }
+    await recordStockMovement(supabase, {
+      itemKind:   'חומר_גלם',
+      itemId:     ing.חומר_גלם_id,
+      itemName:   mat.שם_חומר_גלם,
+      before,
+      after,
+      sourceKind: 'מערכת',
+      sourceId:   production.id,
+      notes:      `הורדת חומר גלם עבור ייצור מתכון: ${recipeNames}`,
+      createdBy:  auth.email,
+    });
   }
 
   const responseBody = {

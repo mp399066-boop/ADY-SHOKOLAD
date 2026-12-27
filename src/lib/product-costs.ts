@@ -18,6 +18,7 @@
 // Pure functions only — used by the page for live previews.
 
 import { round2, VAT_RATE } from '@/lib/finance';
+import { expandIngredients, type RecipeLayer } from '@/lib/recipe-layers';
 
 export interface CostRow {
   id: string;
@@ -91,6 +92,8 @@ export interface CostRecipeIngredient {
   חומר_גלם_id: string;
   כמות_נדרשת: number;
   יחידת_מידה: string;
+  /** Name of the layer the line came from, when a cake was expanded. */
+  שכבה?: string | null;
 }
 
 export interface CostRecipe {
@@ -103,6 +106,8 @@ export interface CostRecipe {
   /** Work time for one whole batch of the recipe, in minutes (migration 077). */
   זמן_עבודה_דקות?: number | null;
   רכיבי_מתכון: CostRecipeIngredient[];
+  /** Recipes this one is made of (migration 079). */
+  שכבות?: RecipeLayer[];
 }
 
 export interface CatalogItem {
@@ -207,9 +212,29 @@ export function compatibleUnits(materialUnit: string): string[] {
   return [materialUnit, ...others];
 }
 
+/**
+ * A cake as one flat recipe: its own ingredients and work time plus those of
+ * its layers. A recipe without layers is returned as is.
+ */
+export function withLayers(recipe: CostRecipe, recipesById: Map<string, CostRecipe>): CostRecipe {
+  if (!recipe.שכבות?.length) return recipe;
+  const minutes = recipe.שכבות.reduce((s, l) => {
+    const layer = recipesById.get(l.שכבה_id);
+    return s + (layer ? recipeMinutes(layer) * l.כמות_אצוות : 0);
+  }, recipeMinutes(recipe));
+  return {
+    ...recipe,
+    שכבות: [],
+    זמן_עבודה_דקות: minutes > 0 ? minutes : null,
+    רכיבי_מתכון: expandIngredients(recipe, recipesById),
+  };
+}
+
 export function recipeCost(recipe: CostRecipe, rawById: Map<string, CostRawMaterial>): RecipeCost {
-  const lines: RecipeCostLine[] = (recipe.רכיבי_מתכון ?? []).map(ing =>
-    costLine(ing.חומר_גלם_id, Number(ing.כמות_נדרשת) || 0, ing.יחידת_מידה, rawById));
+  const lines: RecipeCostLine[] = (recipe.רכיבי_מתכון ?? []).map(ing => {
+    const line = costLine(ing.חומר_גלם_id, Number(ing.כמות_נדרשת) || 0, ing.יחידת_מידה, rawById);
+    return ing.שכבה ? { ...line, name: `${line.name} (${ing.שכבה})` } : line;
+  });
   const batchTotal = lines.reduce((s, l) => s + (l.cost ?? 0), 0);
   const y = Number(recipe.כמות_תוצר) > 0 ? Number(recipe.כמות_תוצר) : 1;
   const issues = lines.filter(l => l.issue).length;
@@ -294,8 +319,9 @@ export function rowRecipeParts(
     : row.מתכון_id ? [{ מתכון_id: row.מתכון_id, יחידות: null }] : [];
   const parts: RecipePart[] = [];
   for (const l of links) {
-    const recipe = recipesById.get(l.מתכון_id);
-    if (!recipe) continue;
+    const linked = recipesById.get(l.מתכון_id);
+    if (!linked) continue;
+    const recipe = withLayers(linked, recipesById);
     const cost = recipeCost(recipe, rawById);
     const units = Number(l.יחידות) > 0 ? Number(l.יחידות) : cost.yield;
     // cost.perUnit × cost.yield = the unrounded batch total.
