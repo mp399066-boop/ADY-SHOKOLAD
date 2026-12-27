@@ -187,11 +187,19 @@ function reportBlocks(r: FinanceReport, businessName: string): string[] {
 
 /** Renders the full report to an A4 PDF (for preview or download). */
 export async function buildReportPdf(r: FinanceReport, businessName: string): Promise<Blob> {
+  return buildBlocksPdf(reportBlocks(r, businessName), REPORT_CSS);
+}
+
+/**
+ * Stacks HTML blocks onto A4 pages; a block is never split between pages.
+ * The CSS targets `.blk`, whose width should be at least 794px (A4 at 96dpi).
+ */
+export async function buildBlocksPdf(blocks: string[], css: string): Promise<Blob> {
   const [{ default: html2canvas }, { jsPDF }] = await Promise.all([import('html2canvas'), import('jspdf')]);
 
   const host = document.createElement('div');
   host.style.cssText = `position:fixed;left:-100000px;top:0;width:max-content;z-index:-1;background:#fff`;
-  host.innerHTML = `<style>${REPORT_CSS}</style>`;
+  host.innerHTML = `<style>${css}</style>`;
   document.body.appendChild(host);
 
   try {
@@ -200,7 +208,7 @@ export async function buildReportPdf(r: FinanceReport, businessName: string): Pr
     const usable = pageH - marginTop - marginBottom;
     let y = marginTop;
 
-    for (const html of reportBlocks(r, businessName)) {
+    for (const html of blocks) {
       const el = document.createElement('div');
       el.className = 'blk';
       el.innerHTML = html;
@@ -228,6 +236,11 @@ export async function buildReportPdf(r: FinanceReport, businessName: string): Pr
   } finally {
     host.remove();
   }
+}
+
+/** Downloads any ready PDF blob. */
+export function downloadPdf(blob: Blob, fileBase: string) {
+  triggerDownload(blob, `${fileBase}.pdf`);
 }
 
 /** Downloads a ready PDF blob under the report's file name. */
