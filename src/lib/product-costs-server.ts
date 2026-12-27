@@ -5,6 +5,7 @@ import type { CostRawMaterial, CostRecipe, CostRowMaterial, CostRowRecipe } from
 import { missingColumnMessage } from '@/lib/db-error';
 import { isMissingTable } from '@/lib/finance-expense-schema';
 import { fetchAllPages } from '@/lib/supabase/fetch-all';
+import { loadRecipeLayers } from '@/lib/recipe-layers-server';
 
 const RAW_COLUMNS = 'id, שם_חומר_גלם, יחידת_מידה, מחיר_ליחידה, תאריך_עדכון';
 
@@ -207,6 +208,8 @@ export async function loadCostRecipes(supabase: SupabaseClient): Promise<{
     res = await fetchRecipes(RECIPE_COLUMNS);
   }
   if (res.error) return { data: [], laborReady, error: res.error };
+  const layers = await loadRecipeLayers(supabase);
+  if (layers.error) return { data: [], laborReady, error: layers.error };
   type Ing = { חומר_גלם_id: string; כמות_נדרשת: unknown; יחידת_מידה: string };
   type RecipeRow = Omit<CostRecipe, 'כמות_תוצר' | 'זמן_עבודה_דקות' | 'רכיבי_מתכון'> & {
     כמות_תוצר: unknown; זמן_עבודה_דקות?: unknown; רכיבי_מתכון: Ing[] | null;
@@ -216,6 +219,7 @@ export async function loadCostRecipes(supabase: SupabaseClient): Promise<{
     כמות_תוצר: Number(r.כמות_תוצר) || 1,
     זמן_עבודה_דקות: Number(r.זמן_עבודה_דקות) > 0 ? Number(r.זמן_עבודה_דקות) : null,
     רכיבי_מתכון: (r.רכיבי_מתכון ?? []).map(i => ({ ...i, כמות_נדרשת: Number(i.כמות_נדרשת) || 0 })),
+    שכבות: layers.byParent.get(r.id) ?? [],
   }));
   return { data, laborReady, error: null };
 }

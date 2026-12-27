@@ -97,6 +97,10 @@ export default function CostFormModal({ open, initial, data, rawById, recipesByI
   const recipeParts = useMemo(() => rowRecipeParts({ מתכון_id: null, מתכונים: links }, editedRecipes, rawById), [links, editedRecipes, rawById]);
   const partByRecipe = new Map(recipeParts.map(p => [p.recipe.id, p]));
   const hasRecipes = links.length > 0;
+  // A cake already counts its layers — choosing one of them as well counts it twice.
+  const doubleCounted = links.flatMap(l => recipesById.get(l.מתכון_id)?.שכבות ?? [])
+    .filter(l => links.some(x => x.מתכון_id === l.שכבה_id))
+    .map(l => recipesById.get(l.שכבה_id)?.שם_מתכון);
   // Rows with a material and a valid quantity.
   const materialLinks = useMemo(() => items.filter(m => m.materialId && Number(m.qty) > 0).map(m => ({
     חומר_גלם_id: m.materialId,
@@ -337,6 +341,11 @@ export default function CostFormModal({ open, initial, data, rawById, recipesByI
                 </span>
               )}
             </div>
+            {doubleCounted.length > 0 && (
+              <div className="text-xs" style={{ color: C.amber }}>
+                ⚠ נספר פעמיים: {doubleCounted.join(', ')} — כבר כלול כשכבה בתוך מתכון אחר שנבחר כאן. כדאי להסיר אותו מהרשימה.
+              </div>
+            )}
             {hasRecipes && data.recipeLaborReady && (
               <div className="text-xs" style={{ color: C.faint }}>
                 זמן העבודה נשמר על המתכון עצמו — ומתעדכן בכל המוצרים שמשתמשים באותו מתכון.

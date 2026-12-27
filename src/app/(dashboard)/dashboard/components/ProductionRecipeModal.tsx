@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import toast from 'react-hot-toast';
 import { Modal } from '@/components/ui/Modal';
 import type { RawMaterial, Recipe } from '@/types/database';
+import { expandIngredients, sumByMaterial } from '@/lib/recipe-layers';
 import { C } from './theme';
 
 type PreviewRow = {
@@ -53,7 +54,8 @@ export function ProductionRecipeModal({
 
   const previewRows: PreviewRow[] = useMemo(() => {
     if (!selectedRecipe) return [];
-    return (selectedRecipe.רכיבי_מתכון || []).map(ingredient => {
+    const byId = new Map(recipes.map(r => [r.id, r]));
+    return sumByMaterial(expandIngredients(selectedRecipe, byId)).map(ingredient => {
       const material = rawById.get(ingredient.חומר_גלם_id);
       const current = Number(material?.כמות_במלאי ?? 0);
       const required = Number(ingredient.כמות_נדרשת || 0) * multiplier;
@@ -67,7 +69,7 @@ export function ProductionRecipeModal({
         missing: current < required,
       };
     });
-  }, [multiplier, rawById, selectedRecipe]);
+  }, [multiplier, rawById, recipes, selectedRecipe]);
 
   const hasMissing = previewRows.some(row => row.missing);
   // A recipe is linked if it has EITHER a polymorphic production target

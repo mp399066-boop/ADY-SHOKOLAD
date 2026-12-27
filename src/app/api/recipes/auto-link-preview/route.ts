@@ -4,6 +4,7 @@ import { NextResponse } from 'next/server';
 import { createAdminClient } from '@/lib/supabase/server';
 import { requireManagementUser, unauthorizedResponse } from '@/lib/auth/requireAuthorizedUser';
 import { dbErrorResponse } from '@/lib/api-error';
+import { loadRecipeLayers } from '@/lib/recipe-layers-server';
 
 // ─────────────────────────────────────────────────────────────────────────
 //  Auto-link preview — READ-ONLY
@@ -67,7 +68,11 @@ export async function GET() {
     .select('id, שם_מתכון, מוצר_id')
     .is('מוצר_id', null);
   if (recipesErr) return dbErrorResponse(recipesErr, 'recipes/auto-link-preview');
-  const recipes = (recipesData ?? []) as RecipeRow[];
+  // Layers are linked through their cake — on their own they aren't a product.
+  const layers = await loadRecipeLayers(supabase);
+  if (layers.error) return dbErrorResponse(layers.error, 'recipes/auto-link-preview');
+  const layerIds = new Set([...layers.byParent.values()].flat().map(l => l.שכבה_id));
+  const recipes = ((recipesData ?? []) as RecipeRow[]).filter(r => !layerIds.has(r.id));
 
   // Active products only — never propose linking to inactive products.
   const { data: prodData, error: prodErr } = await supabase

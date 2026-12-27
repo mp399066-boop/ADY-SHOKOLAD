@@ -3,7 +3,8 @@ export const dynamic = 'force-dynamic';
 import { NextRequest, NextResponse } from 'next/server';
 import { createAdminClient } from '@/lib/supabase/server';
 import { requireManagementUser, unauthorizedResponse } from '@/lib/auth/requireAuthorizedUser';
-import { dbErrorResponse } from '@/lib/api-error';
+import { dbErrorResponse, dbStepErrorResponse } from '@/lib/api-error';
+import { checkLayers, checkMaterials, recipeSchema, saveRecipeLayers } from '@/lib/recipe-layers-server';
 
 export async function DELETE(_req: NextRequest, props: { params: Promise<{ id: string }> }) {
   const params = await props.params;
@@ -16,8 +17,8 @@ export async function DELETE(_req: NextRequest, props: { params: Promise<{ id: s
 }
 
 // Full recipe edit from the recipe card's "עריכה" button: name, yield,
-// notes and the ingredient lines (change material / quantity / unit, add,
-// remove). The production-target link is NOT touched here — it has its own
+// notes, the ingredient lines (change material / quantity / unit, add,
+// remove) and the layers (migration 079). The production-target link is NOT touched here — it has its own
 // PATCH flow below. Ingredient lines are diffed by id so unchanged rows keep
 // their ids; nothing else references רכיבי_מתכון.id.
 export async function PUT(req: NextRequest, props: { params: Promise<{ id: string }> }) {
@@ -26,48 +27,19 @@ export async function PUT(req: NextRequest, props: { params: Promise<{ id: strin
   if (!auth) return unauthorizedResponse();
   const supabase = createAdminClient();
 
-  type IngIn = { id?: unknown; חומר_גלם_id?: unknown; כמות_נדרשת?: unknown; יחידת_מידה?: unknown };
-  let body: { שם_מתכון?: unknown; כמות_תוצר?: unknown; הערות?: unknown; רכיבים?: unknown };
-  try { body = await req.json(); }
-  catch { return NextResponse.json({ error: 'גוף הבקשה אינו JSON תקין' }, { status: 400 }); }
-
-  const name = typeof body.שם_מתכון === 'string' ? body.שם_מתכון.trim() : '';
-  if (!name) return NextResponse.json({ error: 'שם המתכון הוא שדה חובה' }, { status: 400 });
-  const yieldQty = Number(body.כמות_תוצר);
-  if (!Number.isFinite(yieldQty) || yieldQty <= 0) {
-    return NextResponse.json({ error: 'כמות תוצר חייבת להיות מספר חיובי' }, { status: 400 });
-  }
-  const notes = typeof body.הערות === 'string' ? body.הערות.trim() : '';
-  if (!Array.isArray(body.רכיבים)) return NextResponse.json({ error: 'רשימת רכיבים חסרה' }, { status: 400 });
-
-  // Rows without a chosen material are dropped (same as create); every
-  // remaining row must have a positive quantity and a unit.
-  const lines: { id: string | null; חומר_גלם_id: string; כמות_נדרשת: number; יחידת_מידה: string }[] = [];
-  for (const raw of body.רכיבים as IngIn[]) {
-    const matId = typeof raw?.חומר_גלם_id === 'string' ? raw.חומר_גלם_id.trim() : '';
-    if (!matId) continue;
-    const qty = Number(raw.כמות_נדרשת);
-    const unit = typeof raw.יחידת_מידה === 'string' ? raw.יחידת_מידה.trim() : '';
-    if (!Number.isFinite(qty) || qty <= 0) {
-      return NextResponse.json({ error: 'כל רכיב חייב כמות גדולה מאפס' }, { status: 400 });
-    }
-    if (!unit) return NextResponse.json({ error: 'כל רכיב חייב יחידת מידה' }, { status: 400 });
-    lines.push({ id: typeof raw.id === 'string' && raw.id ? raw.id : null, חומר_גלם_id: matId, כמות_נדרשת: qty, יחידת_מידה: unit });
-  }
+  const parsed = recipeSchema.safeParse(await req.json().catch(() => null));
+  if (!parsed.success) return NextResponse.json({ error: parsed.error.issues[0]?.message ?? 'נתונים לא תקינים' }, { status: 400 });
+  const { שם_מתכון: name, כמות_תוצר: yieldQty, הערות: notes, רכיבים: lines, שכבות: layers } = parsed.data;
 
   const { data: recipe, error: rErr } = await supabase.from('מתכונים').select('id').eq('id', params.id).maybeSingle();
   if (rErr) return NextResponse.json({ error: 'טעינת המתכון נכשלה' }, { status: 500 });
   if (!recipe) return NextResponse.json({ error: 'המתכון לא נמצא' }, { status: 404 });
 
-  // Every referenced material must exist.
-  const matIds = Array.from(new Set(lines.map(l => l.חומר_גלם_id)));
-  if (matIds.length) {
-    const { data: mats, error: mErr } = await supabase.from('מלאי_חומרי_גלם').select('id').in('id', matIds);
-    if (mErr) return NextResponse.json({ error: 'בדיקת חומרי הגלם נכשלה' }, { status: 500 });
-    if ((mats ?? []).length !== matIds.length) {
-      return NextResponse.json({ error: 'אחד מחומרי הגלם לא נמצא במלאי' }, { status: 400 });
-    }
-  }
+  const checks = [
+    await checkMaterials(supabase, lines.map(l => l.חומר_גלם_id)),
+    await checkLayers(supabase, params.id, layers ?? []),
+  ];
+  for (const c of checks) if (!c.ok) return NextResponse.json({ error: c.error }, { status: c.status });
 
   // Existing lines of THIS recipe — a client-sent id that isn't one of them
   // is treated as a new line, never as a write to another recipe's row.
@@ -77,7 +49,7 @@ export async function PUT(req: NextRequest, props: { params: Promise<{ id: strin
 
   const { error: upErr } = await supabase
     .from('מתכונים')
-    .update({ שם_מתכון: name, כמות_תוצר: yieldQty, הערות: notes || null })
+    .update({ שם_מתכון: name, כמות_תוצר: yieldQty, הערות: notes })
     .eq('id', params.id);
   if (upErr) {
     console.error('[recipes/put] recipe update failed', { recipe: params.id, code: upErr.code });
@@ -115,6 +87,11 @@ export async function PUT(req: NextRequest, props: { params: Promise<{ id: strin
       console.error('[recipes/put] ingredient delete failed', { recipe: params.id, code: error.code });
       return NextResponse.json({ error: 'הסרת רכיבים מהמתכון נכשלה' }, { status: 500 });
     }
+  }
+
+  if (layers) {
+    const layerError = await saveRecipeLayers(supabase, params.id, layers);
+    if (layerError) return dbStepErrorResponse(layerError, 'recipes/put', 'שמירת השכבות נכשלה');
   }
 
   console.log('[recipes/put] recipe:', params.id, '| lines:', lines.length,

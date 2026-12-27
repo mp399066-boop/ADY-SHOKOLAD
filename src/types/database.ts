@@ -428,6 +428,8 @@ export interface Recipe {
   תאריך_עדכון: string;
   מוצרים_למכירה?: Product;
   רכיבי_מתכון?: RecipeIngredient[];
+  /** Recipes this one is made of — e.g. a cake's layers (migration 079). */
+  שכבות?: { שכבה_id: string; כמות_אצוות: number }[];
 }
 
 export interface RecipeIngredient {

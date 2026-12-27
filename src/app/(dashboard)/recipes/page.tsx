@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
-import { ChevronDown, Copy, Search } from 'lucide-react';
+import { ChevronDown, Copy, Layers, Search } from 'lucide-react';
 import { Card, CardHeader, CardTitle } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { PageLoading } from '@/components/ui/LoadingSpinner';
@@ -19,6 +19,10 @@ import { IconEdit, IconExport, IconTrash } from '@/components/icons';
 import { ActionBtn } from '@/components/ui/RowActions';
 import { ConfirmModal } from '@/components/ui/ConfirmModal';
 import { RawMaterialEditModal } from '@/components/inventory/RawMaterialEditModal';
+import { expandIngredients, sumByMaterial } from '@/lib/recipe-layers';
+import IngredientList from './components/IngredientList';
+import RecipeLayers from './components/RecipeLayers';
+import DuplicateCakeModal from './components/DuplicateCakeModal';
 import type { Recipe, Product, RawMaterial, Production, RecipeIngredient } from '@/types/database';
 
 type Tab = 'recipes' | 'production';
@@ -50,7 +54,13 @@ export default function RecipesPage() {
   const [recipeForm, setRecipeForm] = useState<{
     שם_מתכון: string; מוצר_id: string; כמות_תוצר: number; הערות: string;
     רכיבים: { id?: string; חומר_גלם_id: string; כמות_נדרשת: number; יחידת_מידה: string }[];
-  }>({ שם_מתכון: '', מוצר_id: '', כמות_תוצר: 1, הערות: '', רכיבים: [] });
+    שכבות: { שכבה_id: string; כמות_אצוות: number }[];
+  }>({ שם_מתכון: '', מוצר_id: '', כמות_תוצר: 1, הערות: '', רכיבים: [], שכבות: [] });
+  // false until migration 079 (שכבות_מתכון) is run.
+  const [layersReady, setLayersReady] = useState(true);
+  // The new recipe is a layer of this cake.
+  const [layerParent, setLayerParent] = useState<Recipe | null>(null);
+  const [duplicateCake, setDuplicateCake] = useState<Recipe | null>(null);
   // null → the recipe modal creates a new recipe; an id → it edits that one.
   const [editingRecipeId, setEditingRecipeId] = useState<string | null>(null);
   // Name of the recipe being duplicated (new-recipe modal pre-filled with a copy).
@@ -199,19 +209,22 @@ export default function RecipesPage() {
     הערות: '',
   });
 
-  const fetchAll = () => {
-    setLoading(true);
-    Promise.all([
+  // silent = refresh in place: the list stays on screen, open and scrolled where it was.
+  const fetchAll = (silent = false) => {
+    if (!silent) setLoading(true);
+    return Promise.all([
       fetch('/api/recipes').then(r => r.json()),
       fetch('/api/production').then(r => r.json()),
       fetch('/api/products?active=true').then(r => r.json()),
       fetch('/api/inventory').then(r => r.json()),
     ]).then(([rec, prod, p, mat]) => {
       setRecipes(rec.data || []);
+      setLayersReady(rec.layersReady !== false);
       setProductions(prod.data || []);
       setProducts(p.data || []);
       setMaterials(mat.data || []);
-    }).finally(() => setLoading(false));
+    }).catch(() => { toast.error('טעינת המתכונים נכשלה'); })
+      .finally(() => setLoading(false));
   };
 
   useEffect(() => { fetchAll(); }, []);
@@ -227,8 +240,12 @@ export default function RecipesPage() {
   }, []);
   useEffect(() => {
     if (!focusId || loading || !recipes.some(r => r.id === focusId)) return;
-    setOpenIds(prev => new Set(prev).add(focusId));
-    setTimeout(() => document.getElementById(`recipe-${focusId}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50);
+    // A layer is shown inside its cake — open the cake, then the layer.
+    const parent = recipes.find(r => r.שכבות?.some(l => l.שכבה_id === focusId));
+    const target = parent ? `${parent.id}:${focusId}` : focusId;
+    setSearch('');
+    setOpenIds(prev => { const next = new Set(prev).add(target); if (parent) next.add(parent.id); return next; });
+    setTimeout(() => document.getElementById(`recipe-${target}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50);
     setFocusId(null);
   }, [focusId, loading, recipes]);
 
@@ -238,18 +255,28 @@ export default function RecipesPage() {
     return next;
   });
 
-  // Alphabetical; the search matches the recipe name or any ingredient name.
-  const visibleRecipes = useMemo(() => {
+  const recipesById = useMemo(() => new Map(recipes.map(r => [r.id, r])), [recipes]);
+  /** layer id → the cakes it is part of. */
+  const parentsOf = useMemo(() => {
+    const m = new Map<string, Recipe[]>();
+    for (const r of recipes) for (const l of r.שכבות ?? []) m.set(l.שכבה_id, [...(m.get(l.שכבה_id) ?? []), r]);
+    return m;
+  }, [recipes]);
+
+  // Alphabetical, recipes with layers first. A recipe that is a layer is shown
+  // inside its cake only. The search matches the recipe, its layers and any
+  // ingredient of either.
+  const { visibleRecipes, topLevelCount, cakeCount } = useMemo(() => {
     const q = search.trim();
-    return [...recipes]
-      .sort((a, b) => a.שם_מתכון.localeCompare(b.שם_מתכון, 'he'))
-      .filter(r => {
-        if (!q) return true;
-        if (r.שם_מתכון.includes(q)) return true;
-        const ings = (r as Recipe & { רכיבי_מתכון?: RecipeIngredient[] }).רכיבי_מתכון ?? [];
-        return ings.some(i => ((i.מלאי_חומרי_גלם as { שם_חומר_גלם?: string } | undefined)?.שם_חומר_גלם ?? '').includes(q));
-      });
-  }, [recipes, search]);
+    const matches = (r: Recipe) => r.שם_מתכון.includes(q)
+      || (r.רכיבי_מתכון ?? []).some(i => (i.מלאי_חומרי_גלם?.שם_חומר_גלם ?? '').includes(q));
+    const isCake = (r: Recipe) => !!r.שכבות?.length;
+    const topLevel = recipes.filter(r => !parentsOf.has(r.id));
+    const visible = topLevel
+      .filter(r => !q || matches(r) || (r.שכבות ?? []).some(l => { const x = recipesById.get(l.שכבה_id); return !!x && matches(x); }))
+      .sort((a, b) => Number(isCake(b)) - Number(isCake(a)) || a.שם_מתכון.localeCompare(b.שם_מתכון, 'he'));
+    return { visibleRecipes: visible, topLevelCount: topLevel.length, cakeCount: visible.filter(isCake).length };
+  }, [recipes, recipesById, parentsOf, search]);
 
   // ── Recipe form helpers ─────────────────────────────────────────────────
 
@@ -275,16 +302,29 @@ export default function RecipesPage() {
   const openNewRecipe = () => {
     setEditingRecipeId(null);
     setDuplicatingFrom(null);
-    setRecipeForm({ שם_מתכון: '', מוצר_id: '', כמות_תוצר: 1, הערות: '', רכיבים: [] });
+    setLayerParent(null);
+    setRecipeForm({ שם_מתכון: '', מוצר_id: '', כמות_תוצר: 1, הערות: '', רכיבים: [], שכבות: [] });
     setShowRecipeModal(true);
   };
 
+  // A new recipe created straight inside a cake, as one of its layers.
+  const openNewLayer = (parent: Recipe) => {
+    openNewRecipe();
+    setLayerParent(parent);
+  };
+
+  const updateLayer = (idx: number, patch: Partial<{ שכבה_id: string; כמות_אצוות: number }>) =>
+    setRecipeForm(prev => ({ ...prev, שכבות: prev.שכבות.map((l, i) => (i === idx ? { ...l, ...patch } : l)) }));
+
   // Duplicate = the new-recipe form pre-filled with a copy (no product link,
   // ingredient row ids dropped) — nothing is saved until the user clicks save.
+  // A cake is copied on the server instead, together with all of its layers.
   const openDuplicateRecipe = (r: Recipe) => {
+    if (r.שכבות?.length) { setDuplicateCake(r); return; }
     const ings = (r as Recipe & { רכיבי_מתכון?: RecipeIngredient[] }).רכיבי_מתכון ?? [];
     setEditingRecipeId(null);
     setDuplicatingFrom(r.שם_מתכון);
+    setLayerParent(null);
     setRecipeForm({
       שם_מתכון: `${r.שם_מתכון} (עותק)`,
       מוצר_id: '',
@@ -295,6 +335,7 @@ export default function RecipesPage() {
         כמות_נדרשת: Number(i.כמות_נדרשת) || 0,
         יחידת_מידה: i.יחידת_מידה,
       })),
+      שכבות: [],
     });
     setShowRecipeModal(true);
   };
@@ -303,6 +344,7 @@ export default function RecipesPage() {
     const ings = (r as Recipe & { רכיבי_מתכון?: RecipeIngredient[] }).רכיבי_מתכון ?? [];
     setEditingRecipeId(r.id);
     setDuplicatingFrom(null);
+    setLayerParent(null);
     setRecipeForm({
       שם_מתכון: r.שם_מתכון,
       מוצר_id: '',
@@ -314,12 +356,15 @@ export default function RecipesPage() {
         כמות_נדרשת: Number(i.כמות_נדרשת) || 0,
         יחידת_מידה: i.יחידת_מידה,
       })),
+      שכבות: (r.שכבות ?? []).map(l => ({ ...l })),
     });
     setShowRecipeModal(true);
   };
 
   const handleSaveRecipe = async () => {
     if (!recipeForm.שם_מתכון.trim()) { toast.error('שם מתכון הוא שדה חובה'); return; }
+    const chosenLayers = recipeForm.שכבות.filter(l => l.שכבה_id);
+    if (chosenLayers.some(l => !(l.כמות_אצוות > 0))) { toast.error('כמות השכבה חייבת להיות גדולה מאפס'); return; }
     setSaving(true);
     try {
       const res = editingRecipeId
@@ -331,18 +376,21 @@ export default function RecipesPage() {
               כמות_תוצר: recipeForm.כמות_תוצר,
               הערות: recipeForm.הערות,
               רכיבים: recipeForm.רכיבים,
+              שכבות: chosenLayers,
             }),
           })
         : await fetch('/api/recipes', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(recipeForm),
+            body: JSON.stringify({ ...recipeForm, שכבות: chosenLayers, הורה_id: layerParent?.id ?? null }),
           });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error);
-      toast.success(editingRecipeId ? 'המתכון עודכן' : duplicatingFrom ? 'המתכון שוכפל' : 'מתכון נשמר');
+      toast.success(editingRecipeId ? 'המתכון עודכן' : duplicatingFrom ? 'המתכון שוכפל' : layerParent ? 'השכבה נוספה' : 'מתכון נשמר');
       setShowRecipeModal(false);
-      fetchAll();
+      await fetchAll(true);
+      // A new recipe opens right away, so its quantities can be adjusted in place.
+      if (!editingRecipeId && json.data?.id) setFocusId(json.data.id);
     } catch (err: unknown) {
       toast.error(err instanceof Error ? err.message : 'שגיאה');
     } finally {
@@ -359,7 +407,7 @@ export default function RecipesPage() {
       const res = await fetch(`/api/recipes/${id}`, { method: 'DELETE' });
       const json = await res.json();
       if (!res.ok) {
-        const isFK = json.code === '23503'; // Postgres foreign_key_violation
+        const isFK = json.code === '23503' || json.code === '23001'; // foreign_key / restrict violation
         toast.error(isFK ? 'לא ניתן למחוק כי קיימות רשומות מקושרות' : (json.error || 'שגיאה במחיקה'));
         return;
       }
@@ -398,7 +446,7 @@ export default function RecipesPage() {
   // Live stock check — runs whenever recipe or batch count changes
   const ingredientChecks = useMemo<IngCheck[]>(() => {
     if (!selectedRecipe) return [];
-    const ings = (selectedRecipe as Recipe & { רכיבי_מתכון?: RecipeIngredient[] }).רכיבי_מתכון ?? [];
+    const ings = sumByMaterial(expandIngredients(selectedRecipe, recipesById));
     const batches = productionForm.כמות_שיוצרה || 1;
     return ings.map(ing => {
       const mat = materials.find(m => m.id === ing.חומר_גלם_id);
@@ -416,7 +464,7 @@ export default function RecipesPage() {
         unitMismatch,
       };
     });
-  }, [selectedRecipe, materials, productionForm.כמות_שיוצרה]);
+  }, [selectedRecipe, recipesById, materials, productionForm.כמות_שיוצרה]);
 
   const canProduce =
     productionForm.מתכון_id !== '' &&
@@ -531,13 +579,13 @@ export default function RecipesPage() {
                       <input
                         value={search}
                         onChange={e => setSearch(e.target.value)}
-                        placeholder="חיפוש מתכון או חומר גלם…"
+                        placeholder="חיפוש מתכון, שכבה או חומר גלם…"
                         aria-label="חיפוש מתכון"
                         className="pr-8 pl-3 py-1.5 text-sm rounded-lg border border-[#E8DED2] bg-white focus:outline-none focus:border-[#C9A46A] w-64 max-w-full"
                       />
                     </div>
                     <span className="text-xs" style={{ color: '#9B7A5A' }}>
-                      {search.trim() ? `${visibleRecipes.length} מתוך ${recipes.length} מתכונים` : `${recipes.length} מתכונים`}
+                      {search.trim() ? `${visibleRecipes.length} מתוך ${topLevelCount} מתכונים` : `${topLevelCount} מתכונים`}
                     </span>
                     <div className="mr-auto flex gap-1.5">
                       <button type="button" onClick={() => setOpenIds(new Set(visibleRecipes.map(r => r.id)))}
@@ -551,11 +599,21 @@ export default function RecipesPage() {
                     </div>
                   </div>
 
+                  {!layersReady && (
+                    <p className="text-xs px-3 py-2 rounded-lg" style={{ backgroundColor: '#FBF0E4', color: '#8B5E34', border: '1px solid #EDCF98' }}>
+                      כדי להשתמש בשכבות (מתכון בתוך מתכון) יש להריץ את מיגרציה 079 ב-Supabase.
+                    </p>
+                  )}
+
                   {visibleRecipes.length === 0 ? (
                     <p className="text-sm py-8 text-center" style={{ color: '#9B7A5A' }}>לא נמצאו מתכונים שמתאימים לחיפוש.</p>
                   ) : (
                   <div className="rounded-xl bg-white overflow-hidden" style={{ border: '1px solid #E8DED2' }}>
-                  {visibleRecipes.map(r => {
+                  {visibleRecipes.map((r, index) => {
+                    const layerCount = r.שכבות?.length ?? 0;
+                    const sectionTitle = cakeCount === 0 ? null
+                      : index === 0 ? `מתכונים עם שכבות (${cakeCount})`
+                        : index === cakeCount ? `מתכונים בודדים (${visibleRecipes.length - cakeCount})` : null;
                     const ings = (r as Recipe & { רכיבי_מתכון?: RecipeIngredient[] }).רכיבי_מתכון ?? [];
                     const targetType = (r as Recipe & { production_target_type?: 'sale_product' | 'petit_four' | null }).production_target_type ?? null;
                     const targetId   = (r as Recipe & { production_target_id?: string | null }).production_target_id ?? null;
@@ -574,6 +632,9 @@ export default function RecipesPage() {
                     const isOpen = openIds.has(r.id);
                     return (
                       <div key={r.id} id={`recipe-${r.id}`} className="border-b last:border-b-0 scroll-mt-20" style={{ borderColor: '#F0E8DA' }}>
+                        {sectionTitle && (
+                          <h3 className="px-4 py-2 text-xs font-bold" style={{ backgroundColor: '#F5ECD8', color: '#6B4A2D' }}>{sectionTitle}</h3>
+                        )}
                         <button
                           type="button"
                           onClick={() => toggleOpen(r.id)}
@@ -582,9 +643,10 @@ export default function RecipesPage() {
                           style={isOpen ? { backgroundColor: '#FAF7F0' } : undefined}
                         >
                           <ChevronDown className={`w-4 h-4 shrink-0 transition-transform ${isOpen ? 'rotate-180' : ''}`} style={{ color: '#8B5E34' }} />
+                          {layerCount > 0 && <Layers className="w-4 h-4 shrink-0" style={{ color: '#C9A46A' }} aria-hidden />}
                           <span className="font-semibold flex-1 min-w-0 truncate" style={{ color: '#2B1A10' }}>{r.שם_מתכון}</span>
                           <span className="text-[11px] hidden sm:inline" style={{ color: '#9B7A5A' }}>
-                            {ings.length} חומרי גלם · {r.כמות_תוצר} יחידות
+                            {layerCount > 0 && `${layerCount} שכבות · `}{(ings.length > 0 || layerCount === 0) && `${ings.length} חומרי גלם · `}{r.כמות_תוצר} יחידות
                           </span>
                           {!isLinked && (
                             <span className="text-[11px] px-1.5 py-0.5 rounded-full shrink-0" style={{ backgroundColor: '#FBF0E4', color: '#8B5E34' }}>
@@ -613,7 +675,7 @@ export default function RecipesPage() {
                               הפק ייצור
                             </button>
                             <ActionBtn title="עריכת מתכון" onClick={() => openEditRecipe(r)} icon={<IconEdit className="w-4 h-4" />} />
-                            <ActionBtn title="שכפול מתכון" onClick={() => openDuplicateRecipe(r)} icon={<Copy className="w-4 h-4" />} />
+                            <ActionBtn title={layerCount > 0 ? 'שכפול המתכון עם כל השכבות' : 'שכפול מתכון'} onClick={() => openDuplicateRecipe(r)} icon={<Copy className="w-4 h-4" />} />
                             <ActionBtn title="מחיקה" variant="danger" onClick={() => setConfirmId(r.id)} icon={<IconTrash className="w-4 h-4" />} />
                           </div>
                         </div>
@@ -646,64 +708,30 @@ export default function RecipesPage() {
                           </button>
                         </div>
 
-                        {/* Ingredients section */}
-                        <div className="mb-1.5 flex items-center justify-between">
-                          <span className="text-xs font-semibold" style={{ color: '#2B1A10' }}>
-                            חומרי גלם במתכון
-                          </span>
-                          <span className="text-[11px] px-1.5 py-0.5 rounded-full font-medium" style={{ backgroundColor: '#F0EAE0', color: '#6B4A2D' }}>
-                            {ings.length > 0 ? `${ings.length} חומרי גלם` : 'אין חומרי גלם'}
-                          </span>
-                        </div>
+                        {layersReady && (
+                          <RecipeLayers
+                            parent={r}
+                            recipesById={recipesById}
+                            parentsOf={parentsOf}
+                            materials={materials}
+                            openIds={openIds}
+                            onToggle={toggleOpen}
+                            onEditRecipe={openEditRecipe}
+                            onNewLayer={openNewLayer}
+                            onEditMaterial={setEditMaterialId}
+                            onChanged={() => fetchAll(true)}
+                            onSeparated={async id => { await fetchAll(true); setFocusId(id); }}
+                          />
+                        )}
 
-                        {ings.length > 0 ? (
-                          <div className="space-y-1">
-                            {ings.map((ing, i) => {
-                              const mat = materials.find(m => m.id === ing.חומר_גלם_id);
-                              const ingName = (ing.מלאי_חומרי_גלם as { שם_חומר_גלם?: string } | undefined)?.שם_חומר_גלם
-                                || mat?.שם_חומר_גלם
-                                || 'דורש שיוך לחומר גלם';
-                              const isUnlinked = !ing.חומר_גלם_id;
-                              const stock = mat ? Number(mat.כמות_במלאי) : null;
-                              const enough = stock !== null && stock >= ing.כמות_נדרשת;
-                              return (
-                                <div key={i} className="flex justify-between items-center text-xs p-1.5 rounded"
-                                  style={{ backgroundColor: isUnlinked ? '#FEF3C7' : '#FAF7F0' }}>
-                                  <span className="inline-flex items-center gap-1" style={{ color: isUnlinked ? '#92400E' : '#2B1A10' }}>
-                                    {isUnlinked && <span className="ml-1">⚠</span>}
-                                    {ingName}
-                                    {!isUnlinked && (
-                                      <button
-                                        type="button"
-                                        onClick={() => setEditMaterialId(ing.חומר_גלם_id)}
-                                        title="עריכת חומר הגלם — יחידה, כמות במלאי, מחיר"
-                                        aria-label={'עריכת ' + ingName}
-                                        className="p-0.5 rounded transition-colors hover:bg-amber-100"
-                                        style={{ color: '#B0A090' }}
-                                      >
-                                        <IconEdit className="w-3 h-3" />
-                                      </button>
-                                    )}
-                                  </span>
-                                  <div className="flex items-center gap-2">
-                                    <span style={{ color: '#6B4A2D' }}>{ing.כמות_נדרשת} {ing.יחידת_מידה}</span>
-                                    {stock !== null && (
-                                      <span
-                                        className="text-[11px] px-1.5 py-0.5 rounded-full font-medium"
-                                        style={enough
-                                          ? { backgroundColor: '#E4EEE8', color: '#2A7A4F' }
-                                          : { backgroundColor: '#FEE2E2', color: '#A0362C' }}
-                                      >
-                                        {stock} {mat?.יחידת_מידה}
-                                      </span>
-                                    )}
-                                  </div>
-                                </div>
-                              );
-                            })}
-                          </div>
-                        ) : (
-                          <p className="text-xs italic" style={{ color: '#9B7A5A' }}>הוסיפי חומרי גלם למתכון</p>
+                        {(ings.length > 0 || layerCount === 0) && (
+                          <IngredientList
+                            recipe={r}
+                            title={layerCount > 0 ? 'חומרי גלם נוספים (לא חלק משכבה)' : 'חומרי גלם במתכון'}
+                            materials={materials}
+                            onEditMaterial={setEditMaterialId}
+                            onSaved={() => fetchAll(true)}
+                          />
                         )}
                         </div>
                         )}
@@ -756,7 +784,7 @@ export default function RecipesPage() {
       )}
 
       {/* ── Recipe modal ──────────────────────────────────────────────────── */}
-      <Modal open={showRecipeModal} onClose={() => setShowRecipeModal(false)} title={editingRecipeId ? 'עריכת מתכון' : duplicatingFrom ? 'שכפול מתכון' : 'מתכון חדש'} size="lg">
+      <Modal open={showRecipeModal} onClose={() => setShowRecipeModal(false)} title={editingRecipeId ? 'עריכת מתכון' : duplicatingFrom ? 'שכפול מתכון' : layerParent ? `שכבה חדשה ב${layerParent.שם_מתכון}` : 'מתכון חדש'} size="lg">
         <div className="space-y-4">
           {duplicatingFrom && (
             <p className="text-[12px] px-3 py-2 rounded-lg" style={{ backgroundColor: '#FAF7F0', color: '#6B4A2D', border: '1px solid #E8DED2' }}>
@@ -766,7 +794,7 @@ export default function RecipesPage() {
           <div className="grid grid-cols-2 gap-4">
             <Input label="שם מתכון *" value={recipeForm.שם_מתכון}
               onChange={e => setRecipeForm(p => ({ ...p, שם_מתכון: e.target.value }))} />
-            {!editingRecipeId && <div>
+            {!editingRecipeId && !layerParent && <div>
               <Combobox label="משויך למוצר למכירה" value={recipeForm.מוצר_id}
                 onChange={v => setRecipeForm(p => ({ ...p, מוצר_id: v }))}
                 options={products.map(p => ({ value: p.id, label: p.שם_מוצר, searchText: productSearchText(p.שם_מוצר, p.sku), hint: p.sku || undefined }))}
@@ -781,9 +809,42 @@ export default function RecipesPage() {
               onChange={e => setRecipeForm(p => ({ ...p, הערות: e.target.value }))} rows={1} />
           </div>
 
+          {/* Layers — a recipe that is itself a layer can't have any. */}
+          {layersReady && !layerParent && !duplicatingFrom && !(editingRecipeId && parentsOf.has(editingRecipeId)) && (
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <span className="text-sm font-medium" style={{ color: '#2B1A10' }}>שכבות — מתכונים בתוך המתכון</span>
+                <Button size="sm" variant="outline" type="button"
+                  onClick={() => setRecipeForm(p => ({ ...p, שכבות: [...p.שכבות, { שכבה_id: '', כמות_אצוות: 1 }] }))}>
+                  + הוסף שכבה
+                </Button>
+              </div>
+              <p className="text-[11.5px] mb-2" style={{ color: '#8A7664' }}>
+                בחרי מתכון קיים לכל שכבה, וכמה ממנו נכנס: 1 = הכמות כמו במתכון, 0.5 = חצי. שכבה חדשה אפשר להוסיף גם מתוך כרטיס המתכון.
+              </p>
+              {recipeForm.שכבות.map((l, idx) => (
+                <div key={idx} className="grid grid-cols-4 gap-2 mb-2">
+                  <div className="col-span-2">
+                    <Combobox value={l.שכבה_id}
+                      onChange={v => updateLayer(idx, { שכבה_id: v })}
+                      options={recipes
+                        .filter(x => x.id !== editingRecipeId && !x.שכבות?.length && (x.id === l.שכבה_id || !recipeForm.שכבות.some(o => o.שכבה_id === x.id)))
+                        .map(x => ({ value: x.id, label: x.שם_מתכון }))}
+                      placeholder="בחר מתכון לשכבה..." searchPlaceholder="חיפוש מתכון..." emptyText="לא נמצאו מתכונים" />
+                  </div>
+                  <Input type="number" value={l.כמות_אצוות} aria-label={`כמות שכבה ${idx + 1}`}
+                    onChange={e => updateLayer(idx, { כמות_אצוות: Number(e.target.value) })} min={0} step="any" />
+                  <button type="button" aria-label={`הסרת שכבה ${idx + 1}`} title="הסרה מהמתכון (השכבה עצמה לא נמחקת)"
+                    onClick={() => setRecipeForm(p => ({ ...p, שכבות: p.שכבות.filter((_, i) => i !== idx) }))}
+                    className="text-red-500 justify-self-start text-lg leading-none">×</button>
+                </div>
+              ))}
+            </div>
+          )}
+
           <div>
             <div className="flex items-center justify-between mb-2">
-              <span className="text-sm font-medium" style={{ color: '#2B1A10' }}>רכיבים לאצווה אחת</span>
+              <span className="text-sm font-medium" style={{ color: '#2B1A10' }}>{recipeForm.שכבות.length ? 'חומרי גלם נוספים (לא חלק משכבה)' : 'רכיבים לאצווה אחת'}</span>
               <Button size="sm" variant="outline" type="button" onClick={addIngredient}>+ הוסף רכיב</Button>
             </div>
             {recipeForm.רכיבים.map((ing, idx) => (
@@ -823,7 +884,7 @@ export default function RecipesPage() {
       <RawMaterialEditModal
         materialId={editMaterialId}
         onClose={() => setEditMaterialId(null)}
-        onSaved={() => fetchAll()}
+        onSaved={() => fetchAll(true)}
       />
 
       <ConfirmModal
@@ -831,6 +892,15 @@ export default function RecipesPage() {
         onClose={() => setConfirmId(null)}
         onConfirm={() => handleDeleteRecipe(confirmId!)}
         loading={deleting}
+        {...(recipesById.get(confirmId ?? '')?.שכבות?.length
+          ? { description: 'המתכון יימחק. השכבות שלו לא יימחקו ויופיעו ברשימת המתכונים. האם להמשיך?' }
+          : {})}
+      />
+
+      <DuplicateCakeModal
+        source={duplicateCake}
+        onClose={() => setDuplicateCake(null)}
+        onDone={async id => { setDuplicateCake(null); await fetchAll(true); setFocusId(id); }}
       />
 
       {/* ── Production modal ──────────────────────────────────────────────── */}

@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import toast from 'react-hot-toast';
-import { isSuspiciousPrice, netUnitPrice, type CostRawMaterial, type CostRecipe, type CostRow } from '@/lib/product-costs';
+import { isSuspiciousPrice, netUnitPrice, withLayers, type CostRawMaterial, type CostRecipe, type CostRow } from '@/lib/product-costs';
 import { fmtDate } from '@/lib/finance-export';
 import { C, StatCard, Th, Td, EmptyNote, THEAD_STYLE } from '../../finance/components/shared';
 import { RawMaterialEditModal } from '@/components/inventory/RawMaterialEditModal';
@@ -42,7 +42,8 @@ export default function RawPricesTab({ rawMaterials, recipes, rows, vatFlagReady
     const productsOf = new Map<string, string[]>();
     for (const row of rows) {
       if (!row.חומרים_לפי_מתכון || !row.מתכון_id) continue;
-      for (const i of recipeById.get(row.מתכון_id)?.רכיבי_מתכון ?? []) {
+      const recipe = recipeById.get(row.מתכון_id);
+      for (const i of recipe ? withLayers(recipe, recipeById).רכיבי_מתכון : []) {
         const list = productsOf.get(i.חומר_גלם_id) ?? [];
         if (!list.includes(row.שם)) list.push(row.שם);
         productsOf.set(i.חומר_גלם_id, list);

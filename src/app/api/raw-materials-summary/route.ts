@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createAdminClient } from '@/lib/supabase/server';
 import { requireManagementUser, unauthorizedResponse } from '@/lib/auth/requireAuthorizedUser';
 import { dbErrorResponse } from '@/lib/api-error';
+import { expandIngredients } from '@/lib/recipe-layers';
+import { loadRecipeLayers } from '@/lib/recipe-layers-server';
 
 export const dynamic = 'force-dynamic';
 
@@ -149,14 +151,19 @@ export async function GET(req: NextRequest) {
     return dbErrorResponse(recipeErr, 'raw-materials-summary');
   }
 
+  // A cake needs the raw materials of its layers too (migration 079).
+  const layers = await loadRecipeLayers(supabase);
+  if (layers.error) return dbErrorResponse(layers.error, 'raw-materials-summary');
+  const recipeById = new Map<string, any>(((recipeRows as any[]) ?? []).map(r => [r.id, { ...r, שכבות: layers.byParent.get(r.id) }]));
+
   // product_id → recipe details
   type IngRow = { חומר_גלם_id: string; שם: string; כמות_נדרשת: number; recipe_unit: string; stock_qty: number; stock_unit: string };
   type RecipeEntry = { כמות_תוצר: number; ingredients: IngRow[] };
   const productToRecipe = new Map<string, RecipeEntry>();
 
-  for (const recipe of (recipeRows as any[]) ?? []) {
+  for (const recipe of Array.from(recipeById.values())) {
     if (!recipe.מוצר_id) continue;
-    const ingredients: IngRow[] = Array.from((recipe.רכיבי_מתכון as any[]) ?? []).map((ing: any) => {
+    const ingredients: IngRow[] = expandIngredients<any>(recipe, recipeById).map((ing: any) => {
       const rm = ing.מלאי_חומרי_גלם as { id: string; שם_חומר_גלם: string; כמות_במלאי: number; יחידת_מידה: string } | null;
       return {
         חומר_גלם_id: ing.חומר_גלם_id as string,
