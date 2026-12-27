@@ -126,7 +126,7 @@ export default function ExpenseClassModal({ open, focus, expenses, assignments, 
       const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error || 'שמירת השיוך נכשלה');
       onIncomeChanged(name, outside);
-      toast.success(outside ? `${name}: לא נכלל בדשבורד` : `${name}: נכלל בדשבורד`);
+      toast.success(outside ? `${name}: לא נכלל בחישובים` : `${name}: נכלל בחישובים`);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : 'שמירת השיוך נכשלה');
     } finally {
@@ -214,7 +214,7 @@ export default function ExpenseClassModal({ open, focus, expenses, assignments, 
         {!focused && !q && incomeRows.length > 0 && (
           <section>
             <h3 className="text-sm font-semibold" style={{ color: C.text }}>הכנסות שהוזנו ידנית</h3>
-            <p className="text-xs mt-0.5 mb-2" style={{ color: C.sub }}>הכנסות של קורסים או בית לא נכללות בדשבורד. בלשוניות הכנסות ורווח והפסד הן ממשיכות להיספר.</p>
+            <p className="text-xs mt-0.5 mb-2" style={{ color: C.sub }}>הכנסות של קורסים או בית לא נכללות בשום חישוב של העסק: דשבורד, הכנסות, רווח והפסד והדוח המלא.</p>
             <ul className="rounded-xl overflow-hidden" style={{ border: `1px solid ${C.border}`, borderTop: 0 }}>
               {incomeRows.map(r => (
                 <li key={r.name} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-3 py-2.5" style={{ borderTop: `1px solid ${C.border}` }}>

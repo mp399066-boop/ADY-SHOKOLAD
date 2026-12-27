@@ -13,6 +13,7 @@ import {
   type FinanceOrder, type DateBasis, type MoneySummary, type IncomeMoney, type IncomeMoneyKey,
 } from '@/lib/finance';
 import { isManualIncomeOrder, manualIncomeName, type ManualIncome } from '@/lib/finance-manual-income';
+import { isOutsideIncome, type IncomeAssignment } from '@/lib/finance-dashboard';
 import ManualIncomeFormModal from './ManualIncomeFormModal';
 import { downloadExcel, downloadElementPng, fmtDate, type Cell } from '@/lib/finance-export';
 import { C, money, StatCard, ExportButtons, Th, Td, EmptyNote, THEAD_STYLE, TOTAL_ROW_STYLE, ROW_CLS } from './shared';
@@ -86,13 +87,14 @@ function methodsExcelRows(orders: FinanceOrder[]): Cell[][] {
 
 // ── Tab ─────────────────────────────────────────────────────────────────────
 
-export default function IncomeTab({ orders, year, basis, undatedCount, manualIncomes, manualReady, reload }: {
+export default function IncomeTab({ orders, year, basis, undatedCount, manualIncomes, incomeAssignments, manualReady, reload }: {
   orders: FinanceOrder[];
   year: number;
   basis: DateBasis;
   undatedCount: number;
-  /** Manual income of the year (already included in `orders`). */
+  /** All manual income of the year; `orders` includes only the business part. */
   manualIncomes: ManualIncome[];
+  incomeAssignments: IncomeAssignment[];
   /** false until migration 063 (manual income) has been run. */
   manualReady: boolean;
   reload: () => void;
@@ -289,7 +291,7 @@ export default function IncomeTab({ orders, year, basis, undatedCount, manualInc
         <Card className="!p-0 overflow-hidden">
           <div className="px-5 py-3" style={{ borderBottom: `1px solid ${C.border}` }}>
             <h2 className="text-base font-bold" style={{ color: C.text }}>הכנסות שהוזנו ידנית — {year}</h2>
-            <p className="text-xs mt-0.5" style={{ color: C.sub }}>כבר כלולות בכל הטבלאות למעלה ובלשונית רווח והפסד</p>
+            <p className="text-xs mt-0.5" style={{ color: C.sub }}>כבר כלולות בכל הטבלאות למעלה ובלשונית רווח והפסד, חוץ ממה שמסומן קורסים / בית</p>
           </div>
           <div className="overflow-auto" style={{ maxHeight: 480 }}>
             <table className="w-full">
@@ -304,7 +306,12 @@ export default function IncomeTab({ orders, year, basis, undatedCount, manualInc
                   <tr key={m.id} className={ROW_CLS} style={{ borderTop: `1px solid ${C.border}` }}>
                     <Td>{fmtDate(m.תאריך)}</Td>
                     <Td className="font-medium">{manualIncomeName(m)}</Td>
-                    <Td>{m.קטגוריה}</Td>
+                    <Td>
+                      {m.קטגוריה}
+                      {isOutsideIncome(m.קטגוריה, incomeAssignments) && (
+                        <span className="block mt-0.5 w-fit text-[11px] px-1.5 py-0.5 rounded" style={{ backgroundColor: C.border, color: C.brand }}>קורסים / בית — לא נספר</span>
+                      )}
+                    </Td>
                     <Td className="text-xs" style={{ color: C.sub }}>{m.תיאור ?? ''}</Td>
                     <Td className="tabular-nums font-semibold" style={{ color: C.green }}>{money(round2(m.סכום - m.מעמ))}</Td>
                     <Td className="tabular-nums" style={{ color: m.מעמ ? C.text : C.faint }}>{money(m.מעמ)}</Td>

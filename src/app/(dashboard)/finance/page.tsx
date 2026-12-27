@@ -6,9 +6,10 @@ import { FileDown, CalendarDays, ListFilter, ChevronDown, TrendingUp } from 'luc
 import { LoadingSpinner } from '@/components/ui/LoadingSpinner';
 import { todayJerusalem, isBusinessExpense, isCoursesExpense, isHomeExpense, type FinanceOrder, type Expense, type DateBasis } from '@/lib/finance';
 import type { ManualIncome } from '@/lib/finance-manual-income';
-import { splitBusinessIncome, type ExpenseAssignment, type IncomeAssignment } from '@/lib/finance-dashboard';
+import { businessIncome, type ExpenseAssignment, type IncomeAssignment } from '@/lib/finance-dashboard';
 import DashboardTab from './components/DashboardTab';
 import ExpenseClassModal, { type ClassFocus } from './components/ExpenseClassModal';
+import CoursesIncomeCard from './components/CoursesIncomeCard';
 import IncomeTab from './components/IncomeTab';
 import ExpensesTab from './components/ExpensesTab';
 import ProfitLossTab from './components/ProfitLossTab';
@@ -150,8 +151,8 @@ export default function FinancePage() {
   const businessExpenses = expenses.filter(isBusinessExpense);
   const coursesExpenses = expenses.filter(isCoursesExpense);
   const homeExpenses = expenses.filter(isHomeExpense);
-  // The dashboard is the business only: no courses / home income either.
-  const income = splitBusinessIncome(orders, manualIncomes, incomeAssignments);
+  // Courses / home income is left out here once, for every tab and report below.
+  const businessOrders = businessIncome(orders, manualIncomes, incomeAssignments);
   const isExpensesTab = tab === 'expenses' || tab === 'courses' || tab === 'home';
   const loading = isExpensesTab ? expensesLoading : incomeLoading || ((tab === 'pnl' || tab === 'dashboard') && expensesLoading);
   // Without the expenses every profit figure would be wrong, so show the error instead.
@@ -219,22 +220,31 @@ export default function FinancePage() {
         })}
       </div>
 
+      {assignmentsError && (tab === 'income' || tab === 'pnl') && (
+        <div className="rounded-xl p-4 text-sm" style={{ backgroundColor: C.redBg, color: C.red }}>
+          השיוכים השמורים לא נטענו, ולכן ייתכן שנספרות כאן הכנסות של קורסים או בית. יש לרענן את הדף.
+        </div>
+      )}
+
       {tabError ? (
         <div className="rounded-xl p-4 text-sm" style={{ backgroundColor: C.redBg, color: C.red }}>{tabError}</div>
       ) : loading ? (
         <div className="flex justify-center py-16"><LoadingSpinner /></div>
       ) : tab === 'dashboard' ? (
-        <DashboardTab orders={income.business} outsideOrders={income.outside} expenses={businessExpenses} assignments={assignments} assignmentsError={assignmentsError} year={year} basis={basis} expensesReady={expensesReady} onAssign={() => setClassModal({ focus: null })} />
+        <DashboardTab orders={businessOrders} expenses={businessExpenses} assignments={assignments} assignmentsError={assignmentsError} year={year} basis={basis} expensesReady={expensesReady} onAssign={() => setClassModal({ focus: null })} />
       ) : tab === 'income' ? (
-        <IncomeTab orders={orders} year={year} basis={basis} undatedCount={undatedCount} manualIncomes={manualIncomes} manualReady={manualReady} reload={loadIncome} />
+        <IncomeTab orders={businessOrders} incomeAssignments={incomeAssignments} year={year} basis={basis} undatedCount={undatedCount} manualIncomes={manualIncomes} manualReady={manualReady} reload={loadIncome} />
       ) : tab === 'expenses' ? (
         <ExpensesTab key="business" box="עסק" boxReady={boxReady} expenses={businessExpenses} suppliers={suppliers} employees={employees} salariesReady={salariesReady} longTermReady={longTermReady} year={year} tableReady={expensesReady} hint={expensesHint} reload={loadExpenses} assignments={assignments} categoriesVersion={categoriesVersion} onAssign={focus => setClassModal({ focus })} />
       ) : tab === 'courses' ? (
+        <>
+        <CoursesIncomeCard key={`courses-${year}`} year={year} expenses={coursesExpenses} />
         <ExpensesTab key="courses" box="קורסים" boxReady={boxReady} expenses={coursesExpenses} suppliers={suppliers} employees={employees} salariesReady={salariesReady} longTermReady={longTermReady} year={year} tableReady={expensesReady} hint={expensesHint} reload={loadExpenses} assignments={assignments} categoriesVersion={categoriesVersion} onAssign={focus => setClassModal({ focus })} />
+        </>
       ) : tab === 'home' ? (
         <ExpensesTab key="home" box="בית" boxReady={boxReady} expenses={homeExpenses} suppliers={suppliers} employees={employees} salariesReady={salariesReady} longTermReady={longTermReady} year={year} tableReady={expensesReady} hint={expensesHint} reload={loadExpenses} assignments={assignments} categoriesVersion={categoriesVersion} onAssign={focus => setClassModal({ focus })} />
       ) : (
-        <ProfitLossTab orders={orders} expenses={businessExpenses} coursesExpenses={coursesExpenses} homeExpenses={homeExpenses} year={year} basis={basis} expensesReady={expensesReady} />
+        <ProfitLossTab orders={businessOrders} expenses={businessExpenses} year={year} basis={basis} expensesReady={expensesReady} />
       )}
 
       <ExpenseClassModal
@@ -255,7 +265,7 @@ export default function FinancePage() {
       <FullReportModal
         open={reportOpen}
         onClose={() => setReportOpen(false)}
-        orders={orders}
+        orders={businessOrders}
         expenses={expensesReady ? businessExpenses : []}
         year={year}
         basis={basis}
