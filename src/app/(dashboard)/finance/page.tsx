@@ -92,8 +92,8 @@ export default function FinancePage() {
     }
   }, [year, basis]);
 
-  const loadExpenses = useCallback(async () => {
-    setExpensesLoading(true);
+  const loadExpenses = useCallback(async (quiet = false) => {
+    if (!quiet) setExpensesLoading(true);
     setExpensesError(null);
     try {
       const res = await fetch(`/api/finance/expenses?year=${year}`);
