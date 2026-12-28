@@ -8,16 +8,6 @@ import { layerCopyName } from '@/lib/recipe-layers';
 import { layerScopeSchema, resolveLayerScope } from '@/lib/recipe-layer-scope';
 import { checkLayers, checkMaterials, recipeSchema, saveRecipeLayers } from '@/lib/recipe-layers-server';
 
-export async function DELETE(_req: NextRequest, props: { params: Promise<{ id: string }> }) {
-  const params = await props.params;
-  const auth = await requireManagementUser();
-  if (!auth) return unauthorizedResponse();
-  const supabase = createAdminClient();
-  const { error } = await supabase.from('מתכונים').delete().eq('id', params.id);
-  if (error) return dbErrorResponse(error, 'recipes/[id]');
-  return NextResponse.json({ success: true });
-}
-
 const putSchema = recipeSchema.merge(layerScopeSchema);
 
 // Full recipe edit from the recipe card's "עריכה" button: name, yield,
