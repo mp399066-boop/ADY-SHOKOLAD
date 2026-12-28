@@ -4,6 +4,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { createAdminClient } from '@/lib/supabase/server';
 import { requireAdminUser, forbiddenResponse } from '@/lib/auth/requireAuthorizedUser';
+import { canonicalCategory } from '@/lib/expense-category';
 import { checkRows } from '@/lib/finance-import-dedupe';
 import { fetchAllPages } from '@/lib/supabase/fetch-all';
 import { expenseInputSchema, isMissingTable, isCreditConstraintError, CREDIT_MIGRATION_HINT, EXPENSES_MIGRATION_HINT } from '@/lib/finance-expense-schema';
@@ -48,7 +49,7 @@ export async function POST(req: NextRequest) {
   outer.data.rows.forEach((raw, i) => {
     const p = expenseInputSchema.safeParse(raw);
     if (p.success) {
-      valid.push({ ...p.data, ספק_id: null }); // imports never trust a client-sent supplier id
+      valid.push({ ...p.data, קטגוריה: canonicalCategory(p.data.קטגוריה), ספק_id: null }); // imports never trust a client-sent supplier id
       validIndex.push(i);
     }
     else invalid.push({ row: i + 1, error: p.error.issues[0]?.message ?? 'שורה לא תקינה' });
