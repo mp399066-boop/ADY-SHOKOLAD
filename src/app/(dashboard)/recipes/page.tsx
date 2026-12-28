@@ -17,12 +17,13 @@ import { useOptionList } from '@/hooks/useOptionList';
 import { useSystemConfig } from '@/hooks/useSystemConfig';
 import { IconEdit, IconExport, IconTrash } from '@/components/icons';
 import { ActionBtn } from '@/components/ui/RowActions';
-import { ConfirmModal } from '@/components/ui/ConfirmModal';
 import { RawMaterialEditModal } from '@/components/inventory/RawMaterialEditModal';
 import { expandIngredients, sumByMaterial } from '@/lib/recipe-layers';
 import IngredientList from './components/IngredientList';
 import RecipeLayers from './components/RecipeLayers';
 import LayerScopeModal, { type LayerScope } from './components/LayerScopeModal';
+import BulkRecipeBar from './components/BulkRecipeBar';
+import DeleteRecipesModal from './components/DeleteRecipesModal';
 import DuplicateCakeModal from './components/DuplicateCakeModal';
 import type { Recipe, Product, RawMaterial, Production, RecipeIngredient } from '@/types/database';
 
@@ -407,24 +408,24 @@ export default function RecipesPage() {
     }
   };
 
-  const [confirmId, setConfirmId] = useState<string | null>(null);
-  const [deleting, setDeleting] = useState(false);
-
-  const handleDeleteRecipe = async (id: string) => {
-    setDeleting(true);
-    try {
-      const res = await fetch(`/api/recipes/${id}`, { method: 'DELETE' });
-      const json = await res.json();
-      if (!res.ok) {
-        const isFK = json.code === '23503' || json.code === '23001'; // foreign_key / restrict violation
-        toast.error(isFK ? 'לא ניתן למחוק כי קיימות רשומות מקושרות' : (json.error || 'שגיאה במחיקה'));
-        return;
-      }
-      toast.success('מתכון נמחק');
-      setConfirmId(null);
-      fetchAll();
-    } catch { toast.error('שגיאה במחיקה'); }
-    finally { setDeleting(false); }
+  // ── Selection and delete ────────────────────────────────────────────────
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [toDelete, setToDelete] = useState<Recipe[]>([]);
+  // Resolved from the current list, so a deleted recipe — or one that became a layer — drops out.
+  const selectedRecipes = useMemo(
+    () => recipes.filter(r => selectedIds.has(r.id) && !parentsOf.has(r.id)),
+    [recipes, selectedIds, parentsOf],
+  );
+  const allVisibleSelected = visibleRecipes.length > 0 && visibleRecipes.every(r => selectedIds.has(r.id));
+  const setSelected = (ids: string[], on: boolean) => setSelectedIds(prev => {
+    const next = new Set(prev);
+    ids.forEach(id => { if (on) next.add(id); else next.delete(id); });
+    return next;
+  });
+  const canCombine = layersReady && selectedRecipes.length > 1 && selectedRecipes.every(r => !r.שכבות?.length);
+  const combineSelected = () => {
+    openNewRecipe();
+    setRecipeForm(prev => ({ ...prev, שכבות: selectedRecipes.map(r => ({ שכבה_id: r.id, כמות_אצוות: 1 })) }));
   };
 
   // ── Production form helpers ─────────────────────────────────────────────
@@ -582,7 +583,19 @@ export default function RecipesPage() {
               ? <EmptyState title="אין מתכונים" action={<Button onClick={openNewRecipe}>+ מתכון חדש</Button>} />
               : (
                 <div className="space-y-3">
+                  <BulkRecipeBar
+                    selected={selectedRecipes}
+                    onClear={() => setSelectedIds(new Set())}
+                    onDelete={() => setToDelete(selectedRecipes)}
+                    onCombine={canCombine ? combineSelected : undefined}
+                    onUpdated={() => fetchAll(true)}
+                  />
                   <div className="flex flex-wrap items-center gap-2">
+                    <label className="flex items-center gap-1.5 text-xs cursor-pointer" style={{ color: '#6B4A2D' }}>
+                      <input type="checkbox" className="w-4 h-4" checked={allVisibleSelected} disabled={!visibleRecipes.length}
+                        onChange={e => setSelected(visibleRecipes.map(r => r.id), e.target.checked)} />
+                      בחירת הכול
+                    </label>
                     <div className="relative">
                       <Search className="w-4 h-4 absolute top-1/2 -translate-y-1/2 right-2.5 pointer-events-none" style={{ color: '#9B7A5A' }} />
                       <input
@@ -644,12 +657,16 @@ export default function RecipesPage() {
                         {sectionTitle && (
                           <h3 className="px-4 py-2 text-xs font-bold" style={{ backgroundColor: '#F5ECD8', color: '#6B4A2D' }}>{sectionTitle}</h3>
                         )}
+                        <div className="flex items-stretch hover:bg-[#FDFBF7] transition-colors" style={isOpen || selectedIds.has(r.id) ? { backgroundColor: '#FAF7F0' } : undefined}>
+                        <label className="flex items-center pr-4 pl-1 cursor-pointer">
+                          <input type="checkbox" className="w-4 h-4" checked={selectedIds.has(r.id)} aria-label={`בחירת ${r.שם_מתכון}`}
+                            onChange={e => setSelected([r.id], e.target.checked)} />
+                        </label>
                         <button
                           type="button"
                           onClick={() => toggleOpen(r.id)}
                           aria-expanded={isOpen}
-                          className="w-full flex items-center gap-3 px-4 py-3 text-right hover:bg-[#FDFBF7] transition-colors"
-                          style={isOpen ? { backgroundColor: '#FAF7F0' } : undefined}
+                          className="flex-1 min-w-0 flex items-center gap-3 pr-2 pl-4 py-3 text-right"
                         >
                           <ChevronDown className={`w-4 h-4 shrink-0 transition-transform ${isOpen ? 'rotate-180' : ''}`} style={{ color: '#8B5E34' }} />
                           {layerCount > 0 && <Layers className="w-4 h-4 shrink-0" style={{ color: '#C9A46A' }} aria-hidden />}
@@ -663,6 +680,7 @@ export default function RecipesPage() {
                             </span>
                           )}
                         </button>
+                        </div>
                         {isOpen && (
                         <div className="px-4 pb-4 pt-2">
                         <div className="flex flex-wrap justify-between items-center gap-2 mb-3">
@@ -685,7 +703,7 @@ export default function RecipesPage() {
                             </button>
                             <ActionBtn title="עריכת מתכון" onClick={() => openEditRecipe(r)} icon={<IconEdit className="w-4 h-4" />} />
                             <ActionBtn title={layerCount > 0 ? 'שכפול המתכון עם כל השכבות' : 'שכפול מתכון'} onClick={() => openDuplicateRecipe(r)} icon={<Copy className="w-4 h-4" />} />
-                            <ActionBtn title="מחיקה" variant="danger" onClick={() => setConfirmId(r.id)} icon={<IconTrash className="w-4 h-4" />} />
+                            <ActionBtn title="מחיקה" variant="danger" onClick={() => setToDelete([r])} icon={<IconTrash className="w-4 h-4" />} />
                           </div>
                         </div>
 
@@ -896,14 +914,10 @@ export default function RecipesPage() {
         onSaved={() => fetchAll(true)}
       />
 
-      <ConfirmModal
-        open={!!confirmId}
-        onClose={() => setConfirmId(null)}
-        onConfirm={() => handleDeleteRecipe(confirmId!)}
-        loading={deleting}
-        {...(recipesById.get(confirmId ?? '')?.שכבות?.length
-          ? { description: 'המתכון יימחק. השכבות שלו לא יימחקו ויופיעו ברשימת המתכונים. האם להמשיך?' }
-          : {})}
+      <DeleteRecipesModal
+        recipes={toDelete}
+        onClose={() => setToDelete([])}
+        onDone={async () => { setToDelete([]); await fetchAll(true); }}
       />
 
       <LayerScopeModal

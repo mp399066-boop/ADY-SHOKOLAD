@@ -75,6 +75,7 @@ import { GET, POST } from '@/app/api/recipes/route';
 import { PUT } from '@/app/api/recipes/[id]/route';
 import { POST as DUPLICATE } from '@/app/api/recipes/[id]/duplicate/route';
 import { PATCH as QUANTITIES } from '@/app/api/recipes/[id]/quantities/route';
+import { POST as BULK } from '@/app/api/recipes/bulk/route';
 import { POST as PRODUCE } from '@/app/api/production/route';
 import { expandIngredients, layerCopyName, layerShortName, sumByMaterial } from '@/lib/recipe-layers';
 import { computeRowCost, type CostInputs, type CostRawMaterial, type CostRecipe } from '@/lib/product-costs';
@@ -292,5 +293,48 @@ describe('producing a cake', () => {
     db.t['מלאי_חומרי_גלם'][0].כמות_במלאי = 200; // enough for each layer, not for both
     expect((await PRODUCE(req({ מתכון_id: CAKE, כמות_שיוצרה: 1 }))).status).toBe(422);
     expect(stock(FLOUR)).toBe(1000);
+  });
+});
+
+describe('bulk actions', () => {
+  const bulk = async (body: Row) => { const res = await BULK(req(body)); return { status: res.status, json: await res.json() }; };
+  beforeEach(() => {
+    db.t['עלויות_מוצרים'] = [{ id: uid(51), שם: 'ויטרינה' }, { id: uid(52), שם: 'אופרה' }];
+    db.t['מתכוני_עלות'] = [{ id: uid(61), עלות_id: uid(51), מתכון_id: CAKE }, { id: uid(62), עלות_id: uid(52), מתכון_id: CREAM }];
+  });
+
+  it('preview names the cost products and counts only layers nothing else uses', async () => {
+    const { json } = await bulk({ action: 'delete_preview', ids: [CAKE, LOG] });
+    expect(json).toEqual({ costProducts: ['ויטרינה'], freeLayers: 1 }); // קרמו is on /costs
+    expect(db.t['מתכונים']).toHaveLength(4);
+  });
+  it('deletes the selected recipes, keeping their layers unless asked', async () => {
+    expect((await bulk({ action: 'delete', ids: [CAKE, LOG] })).json.count).toBe(2);
+    expect(db.t['מתכונים'].map(r => r.id)).toEqual([TORTE, CREAM]);
+  });
+  it('with layers: a layer used elsewhere survives', async () => {
+    await bulk({ action: 'delete', ids: [CAKE], כולל_שכבות: true });
+    expect(db.t['מתכונים'].map(r => r.id)).toEqual([CREAM, LOG]);
+  });
+  it('refuses to delete a layer of a recipe that stays', async () => {
+    expect((await bulk({ action: 'delete', ids: [LOG, TORTE] })).status).toBe(409);
+    expect(db.t['מתכונים']).toHaveLength(4);
+  });
+  it('scales own ingredients and layer amounts, not the shared layers', async () => {
+    expect((await bulk({ action: 'scale', ids: [CAKE], מכפיל: 2 })).status).toBe(200);
+    expect(linesOf(CAKE)[0].כמות_נדרשת).toBe(2);
+    expect(layersOf(CAKE).map(l => l.כמות_אצוות)).toEqual([2, 1]);
+    expect(linesOf(TORTE)[0].כמות_נדרשת).toBe(100);
+  });
+  it('scale refuses a factor that would zero a quantity', async () => {
+    expect((await bulk({ action: 'scale', ids: [CAKE], מכפיל: 0.0001 })).status).toBe(400);
+    expect(linesOf(CAKE)[0].כמות_נדרשת).toBe(1);
+  });
+  it('sets the yield, and rejects bad input', async () => {
+    await bulk({ action: 'set_yield', ids: [TORTE, CREAM], כמות_תוצר: 12 });
+    expect(db.t['מתכונים'].map(r => r.כמות_תוצר)).toEqual([1, 12, 12, 1]);
+    for (const b of [{ action: 'delete', ids: [] }, { action: 'set_yield', ids: [TORTE], כמות_תוצר: 0 }, { action: 'x', ids: [TORTE] }]) {
+      expect((await bulk(b)).status).toBe(400);
+    }
   });
 });
