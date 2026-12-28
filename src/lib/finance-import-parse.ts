@@ -2,6 +2,7 @@
 // (Excel / CSV). No DOM, no xlsx — the modal reads the file into a grid of
 // cells and these functions turn cells into validated expense fields.
 
+import { canonicalCategory } from '@/lib/expense-category';
 import { round2, vatFromGross } from '@/lib/finance';
 
 export type RawCell = string | number | boolean | null | undefined;
@@ -185,7 +186,7 @@ export function parseRows(dataRows: RawCell[][], firstLine: number, opts: Import
       return;
     }
 
-    const category = cellText(get(row, 'category')) || opts.defaultCategory;
+    const category = canonicalCategory(cellText(get(row, 'category'))) || opts.defaultCategory;
     // VAT is worked out on the absolute amount, then takes the amount's sign.
     const absAmount = Math.abs(amount);
     let vat: number;
