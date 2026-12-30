@@ -1,20 +1,21 @@
 // Expense forecast for a coming month (צפי הוצאות) — pure, client-safe.
 //
-//   forecast = raw materials to buy + the other monthly expenses
+//   forecast = raw materials to buy + the owner's fixed expenses (lib/fixed-expenses)
 //
 // Raw materials: what the open orders of the month still need to have made
 // (finished stock first, then recipes), less the raw materials in stock, at
 // today's prices. Orders due before the month use up stock first. On top of it,
 // bringing materials back to their minimum (סף מלאי נמוך).
 //
-// Other expenses: the monthly average per category over recent months. A month
-// whose bookkeeping clearly isn't in yet is left out by default.
+// For comparison, a usual month: the average raw-material purchases of recent
+// months. A month whose bookkeeping clearly isn't in yet is left out by default.
 //
 // The other way to look at materials (costOfOrders): what the materials in the
 // ordered products cost, whatever is in stock — nothing about purchasing.
 //
 // Everything is before VAT, like the rest of /finance.
 import { round2 } from '@/lib/finance';
+import type { FixedExpense } from '@/lib/fixed-expenses';
 import {
   isSuspiciousPrice, netUnitPrice, rowRecipeParts, unitFactor,
   type CostRawMaterial, type CostRecipe, type CostRow,
@@ -242,14 +243,12 @@ export function costOfOrders(input: {
   return { rows, total: round2(rows.reduce((s, r) => s + r.cost, 0)), noCost, unpriced: [...unpriced].map(([name, reason]) => ({ name, reason })) };
 }
 
-// ── The other monthly expenses ────────────────────────────────────────────
+// ── What a usual month buys ────────────────────────────────────────────
 export interface PastMonth {
   key: string;
-  /** Regular business expenses, split into cost of sales and per-category others. */
+  /** Raw materials bought (cost of sales). */
   cogs: number;
-  other: Record<string, number>;
-  total: number;
-  /** Total without credits — a large refund doesn't mean the month is missing. */
+  /** All regular business expenses without credits — how complete the month's bookkeeping is. */
   spent: number;
 }
 
@@ -263,22 +262,10 @@ export function defaultMonths(months: PastMonth[]): string[] {
   return months.filter(m => m.spent > 0 && m.spent >= median * HALF).map(m => m.key);
 }
 
-export interface Averages { cogs: number; other: { name: string; amount: number }[]; otherTotal: number }
-
-/** Monthly average per category over the chosen months. A category that nets to a credit isn't a coming expense. */
-export function averageMonths(months: PastMonth[], chosen: ReadonlySet<string>): Averages {
+/** Average monthly raw-material purchases over the chosen months. */
+export function averagePurchases(months: PastMonth[], chosen: ReadonlySet<string>): number {
   const used = months.filter(m => chosen.has(m.key));
-  if (!used.length) return { cogs: 0, other: [], otherTotal: 0 };
-  const names = new Set(used.flatMap(m => Object.keys(m.other)));
-  const other = [...names]
-    .map(name => ({ name, amount: round2(used.reduce((s, m) => s + (m.other[name] ?? 0), 0) / used.length) }))
-    .filter(o => o.amount > 0)
-    .sort((a, b) => b.amount - a.amount);
-  return {
-    cogs: round2(Math.max(0, used.reduce((s, m) => s + m.cogs, 0) / used.length)),
-    other,
-    otherTotal: round2(other.reduce((s, o) => s + o.amount, 0)),
-  };
+  return used.length ? round2(Math.max(0, used.reduce((s, m) => s + m.cogs, 0) / used.length)) : 0;
 }
 
 /** 'YYYY-MM' moved by n months. */
@@ -295,5 +282,7 @@ export interface ForecastData {
   orders: { target: number; before: number; all: number };
   materials: MaterialsForecast;
   byCost: OrdersCost;
+  /** The owner's fixed monthly expenses. */
+  fixed: FixedExpense[];
   past: PastMonth[];
 }

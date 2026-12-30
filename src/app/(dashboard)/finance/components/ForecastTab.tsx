@@ -1,13 +1,15 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CalendarClock, Package, Receipt, TrendingDown } from 'lucide-react';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { LoadingSpinner } from '@/components/ui/LoadingSpinner';
 import { monthLabel, round2, todayJerusalem } from '@/lib/finance';
-import { averageMonths, defaultMonths, shiftMonth, type ForecastData, type OrdersCost } from '@/lib/finance-forecast';
+import { averagePurchases, defaultMonths, shiftMonth, type ForecastData, type OrdersCost } from '@/lib/finance-forecast';
 import { downloadElementPng, downloadExcel, type Cell } from '@/lib/finance-export';
+import { fixedTotal, groupFixed } from '@/lib/fixed-expenses';
+import FixedExpensesModal from './FixedExpensesModal';
 import { C, EmptyNote, ExportButtons, ROW_CLS, StatCard, Td, Th, THEAD_STYLE, TOTAL_ROW_STYLE, money } from './shared';
 
 const MONTHS_AHEAD = 3;
@@ -18,7 +20,7 @@ const MODES: { key: Mode; label: string }[] = [
 ];
 const qty = (n: number) => (Math.round(n * 100) / 100).toLocaleString('he-IL');
 
-/** Expected expenses of a coming month: open orders + stock + the usual monthly expenses. */
+/** Expected expenses of a coming month: open orders + stock + the owner's fixed expenses. */
 export default function ForecastTab() {
   const ref = useRef<HTMLDivElement>(null);
   const thisMonth = todayJerusalem().slice(0, 7);
@@ -27,6 +29,7 @@ export default function ForecastTab() {
   const [error, setError] = useState<string | null>(null);
   const [chosen, setChosen] = useState<Set<string>>(new Set());
   const [mode, setMode] = useState<Mode>('stock');
+  const [editFixed, setEditFixed] = useState(false);
   const [withTopUp, setWithTopUp] = useState(true);
   const request = useRef(0);
 
@@ -47,7 +50,7 @@ export default function ForecastTab() {
   }, [month]);
   useEffect(() => { void load(); }, [load]);
 
-  const avg = useMemo(() => averageMonths(data?.past ?? [], chosen), [data, chosen]);
+  const purchases = useMemo(() => averagePurchases(data?.past ?? [], chosen), [data, chosen]);
 
   const picker = (
     <select aria-label="חודש לצפי" value={month} onChange={e => setMonth(e.target.value)}
@@ -75,9 +78,12 @@ export default function ForecastTab() {
   const materials = isCost ? byCost.total : toBuy;
   const orderCount = isCost ? data.orders.all : data.orders.target;
   const { noCost, unpriced } = isCost ? byCost : m;
-  const total = round2(materials + avg.otherTotal);
+  const fixedList = data.fixed;
+  const fixed = fixedTotal(fixedList);
+  const missingFixed = fixedList.filter(e => e.active && e.amount == null);
+  const total = round2(materials + fixed);
   // New orders keep coming in, so a usual month's purchases are shown beside it.
-  const usual = round2(Math.max(materials, avg.cogs) + avg.otherTotal);
+  const usual = round2(Math.max(materials, purchases) + fixed);
   const label = monthLabel(data.month);
   const rows = m.rows.filter(r => r.needed > 0 || (withTopUp && r.topUp > 0));
 
@@ -90,7 +96,8 @@ export default function ForecastTab() {
           ['אופן החישוב', MODES.find(x => x.key === mode)!.label],
           [isCost ? 'עלות חומרי הגלם של המוצרים שהוזמנו' : 'חומרי גלם לקנות להזמנות שנרשמו', isCost ? byCost.total : m.ordersCost],
           ...(!isCost && withTopUp ? [['השלמת מלאי למינימום', m.topUpCost] as Cell[]] : []),
-          ...avg.other.map(o => [o.name, o.amount] as Cell[]),
+          ...fixedList.filter(e => e.active).map(e => [e.group ? `${e.group} — ${e.name}` : e.name, e.amount ?? 'חסר סכום'] as Cell[]),
+          ['סה״כ הוצאות קבועות', fixed],
           ['סה״כ לפי ההזמנות שנרשמו', total],
           ['סה״כ בחודש רגיל', usual],
         ],
@@ -148,11 +155,11 @@ export default function ForecastTab() {
 
         <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
           <StatCard label="צפי לפי ההזמנות שנרשמו" value={money(total)} sub={isCost ? 'עלות המוצרים + הוצאות קבועות' : 'קניית חומרי גלם + הוצאות קבועות'} tone="red" icon={TrendingDown} />
-          <StatCard label="צפי לחודש רגיל" value={money(usual)} sub={`חומרי גלם ${money(Math.max(materials, avg.cogs))} + הוצאות קבועות`} tone="amber" icon={CalendarClock} />
+          <StatCard label="צפי לחודש רגיל" value={money(usual)} sub={`חומרי גלם ${money(Math.max(materials, purchases))} + הוצאות קבועות`} tone="amber" icon={CalendarClock} />
           {isCost
             ? <StatCard label="עלות חומרי הגלם במוצרים שהוזמנו" value={money(materials)} sub={`לעומת ${money(toBuy)} שצריך לקנות בפועל`} icon={Package} />
             : <StatCard label="חומרי גלם לקנות" value={money(materials)} sub={withTopUp ? `${money(m.ordersCost)} להזמנות · ${money(m.topUpCost)} השלמת מלאי` : 'להזמנות שנרשמו'} icon={Package} />}
-          <StatCard label="הוצאות קבועות" value={money(avg.otherTotal)} sub={chosen.size ? `ממוצע של ${chosen.size === 1 ? 'חודש אחד' : `${chosen.size} חודשים`}` : 'לא נבחרו חודשים'} icon={Receipt} />
+          <StatCard label="הוצאות קבועות" value={money(fixed)} sub={missingFixed.length ? `חסר סכום: ${missingFixed.map(e => e.name).join(', ')}` : 'לפי הרשימה שלך'} icon={Receipt} />
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-5 gap-5 items-start">
@@ -202,39 +209,58 @@ export default function ForecastTab() {
           </Card>
           )}
 
-          <Card className="!p-0 overflow-hidden lg:col-span-2">
-            <div className="px-5 py-3 space-y-2" style={{ borderBottom: `1px solid ${C.border}` }}>
-              <h3 className="text-sm font-semibold" style={{ color: C.text }}>הוצאות קבועות — ממוצע לחודש</h3>
-              <div className="flex flex-wrap gap-1.5">
-                {data.past.map(p => {
-                  const on = chosen.has(p.key);
-                  return (
-                    <button key={p.key} type="button" aria-pressed={on} disabled={p.spent <= 0}
-                      onClick={() => setChosen(prev => { const n = new Set(prev); if (on) n.delete(p.key); else n.add(p.key); return n; })}
-                      className="px-2 py-1 rounded-lg text-xs tabular-nums disabled:opacity-40"
-                      style={{ border: `1px solid ${on ? C.gold : C.border}`, backgroundColor: on ? '#FBF0E4' : '#fff', color: on ? C.brand : C.sub }}>
-                      {on ? '✓ ' : ''}{monthLabel(p.key)} · {money(p.total)}
-                    </button>
-                  );
-                })}
+          <div className="space-y-5 lg:col-span-2">
+            <Card className="!p-0 overflow-hidden">
+              <div className="px-5 py-3 flex items-center justify-between gap-2" style={{ borderBottom: `1px solid ${C.border}` }}>
+                <h3 className="text-sm font-semibold" style={{ color: C.text }}>הוצאות קבועות לחודש</h3>
+                <span data-export-hide><Button size="sm" variant="outline" onClick={() => setEditFixed(true)}>עריכת הרשימה</Button></span>
               </div>
-              <p className="text-xs" style={{ color: C.sub }}>
-                לחיצה על חודש מוסיפה או מסירה אותו מהממוצע. חודש שנראה חסר (פחות מחצי מחודש רגיל) לא נכלל מראש. בלי קניות חומרי גלם ובלי השקעות לטווח ארוך.
-              </p>
-            </div>
-            {avg.other.length === 0 ? <div className="p-4"><EmptyNote>יש לבחור לפחות חודש אחד.</EmptyNote></div> : (
-              <table className="w-full">
-                <tbody>
-                  {avg.other.map(o => (
-                    <tr key={o.name} className={ROW_CLS} style={{ borderTop: `1px solid ${C.border}` }}>
-                      <Td className="font-medium">{o.name}</Td><Td className="tabular-nums">{money(o.amount)}</Td>
-                    </tr>
-                  ))}
-                  <tr style={TOTAL_ROW_STYLE}><Td className="font-bold">סה״כ</Td><Td className="font-bold tabular-nums">{money(avg.otherTotal)}</Td></tr>
-                </tbody>
-              </table>
-            )}
-          </Card>
+              {data.fixed.length === 0 ? <div className="p-4"><EmptyNote>עוד לא הוזנו הוצאות קבועות. אפשר להוסיף אותן ב&quot;עריכת הרשימה&quot;.</EmptyNote></div> : (
+                <table className="w-full">
+                  <tbody>
+                    {groupFixed(data.fixed).map(g => (
+                      <Fragment key={g.group}>
+                        {g.group && (
+                          <tr style={{ borderTop: `1px solid ${C.border}`, backgroundColor: C.soft }}>
+                            <Td className="font-semibold">{g.group}</Td><Td className="tabular-nums" style={{ color: C.sub }}>{money(fixedTotal(g.items))}</Td>
+                          </tr>
+                        )}
+                        {g.items.map((e, i) => (
+                          <tr key={i} style={{ borderTop: `1px solid ${C.border}`, opacity: e.active ? 1 : 0.5 }}>
+                            <Td className={g.group ? '!whitespace-normal !pr-8' : '!whitespace-normal font-medium'}>{e.name}{!e.active && ' (לא נספר)'}</Td>
+                            <Td className="tabular-nums" style={e.amount == null ? { color: C.amber } : undefined}>{e.amount == null ? 'חסר סכום' : money(e.amount)}</Td>
+                          </tr>
+                        ))}
+                      </Fragment>
+                    ))}
+                    <tr style={TOTAL_ROW_STYLE}><Td className="font-bold">סה״כ</Td><Td className="font-bold tabular-nums">{money(fixed)}</Td></tr>
+                  </tbody>
+                </table>
+              )}
+            </Card>
+
+            <Card className="!p-0 overflow-hidden">
+              <div className="px-5 py-3 space-y-2">
+                <h3 className="text-sm font-semibold" style={{ color: C.text }}>קניות חומרי גלם בחודש רגיל: {money(purchases)}</h3>
+                <div className="flex flex-wrap gap-1.5">
+                  {data.past.map(p => {
+                    const on = chosen.has(p.key);
+                    return (
+                      <button key={p.key} type="button" aria-pressed={on} disabled={p.spent <= 0}
+                        onClick={() => setChosen(prev => { const n = new Set(prev); if (on) n.delete(p.key); else n.add(p.key); return n; })}
+                        className="px-2 py-1 rounded-lg text-xs tabular-nums disabled:opacity-40"
+                        style={{ border: `1px solid ${on ? C.gold : C.border}`, backgroundColor: on ? '#FBF0E4' : '#fff', color: on ? C.brand : C.sub }}>
+                        {on ? '✓ ' : ''}{monthLabel(p.key)} · {money(p.cogs)}
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="text-xs" style={{ color: C.sub }}>
+                  ממוצע החודשים המסומנים, משמש רק ל&quot;צפי לחודש רגיל&quot;. לחיצה מוסיפה או מסירה חודש. חודש שחסרות בו הוצאות לא מסומן מראש.
+                </p>
+              </div>
+            </Card>
+          </div>
         </div>
 
         {(noCost.length > 0 || unpriced.length > 0) && (
@@ -245,6 +271,9 @@ export default function ForecastTab() {
           </div>
         )}
       </div>
+
+      <FixedExpensesModal open={editFixed} list={data.fixed} onClose={() => setEditFixed(false)}
+        onSaved={list => { setData(d => (d ? { ...d, fixed: list } : d)); setEditFixed(false); }} />
     </div>
   );
 }
