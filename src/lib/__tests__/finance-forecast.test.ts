@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  averageMonths, defaultMonths, forecastMaterials, rowBill, shiftMonth, unitsToMake,
+  averageMonths, costOfOrders, defaultMonths, forecastMaterials, rowBill, shiftMonth, unitsToMake,
   type Bill, type Demand, type PastMonth, type StockedMaterial,
 } from '@/lib/finance-forecast';
 import type { CostRecipe, CostRow } from '@/lib/product-costs';
@@ -67,6 +67,30 @@ describe('raw materials to buy', () => {
     });
     expect(f.estimated).toBe(34); // 2×7 + 10 × average(1, 3)
     expect(f.ordersCost).toBe(34);
+  });
+});
+
+describe('cost of the ordered products, stock ignored', () => {
+  const cost = (over: Partial<Parameters<typeof costOfOrders>[0]>) => costOfOrders({
+    items: [], unspecifiedPetitFours: 0, bills: new Map([['sale_product:cake', cake]]), materials: [mat('choc', 'ק"ג', 40, 999), mat('box', 'יחידה', 5, 999)], ...over,
+  });
+  it('full materials of every unit, even with plenty in stock', () => {
+    const c = cost({ items: [{ key: 'sale_product:cake', name: 'עוגה', qty: 10 }, { key: 'sale_product:cake', name: 'עוגה', qty: 2 }] });
+    expect(c.rows).toEqual([{ name: 'עוגה', qty: 12, unitCost: 25, cost: 300 }]);
+    expect(c.total).toBe(300);
+  });
+  it('estimates packages without flavours and lists what has no cost', () => {
+    const c = cost({
+      items: [{ key: null, name: 'ידני', qty: 1 }], unspecifiedPetitFours: 10,
+      bills: new Map<string, Bill>([['petit_four:a', { lump: 1, lines: [] }], ['petit_four:b', { lump: 3, lines: [] }]]),
+    });
+    expect(c.total).toBe(20);
+    expect(c.noCost).toEqual([{ name: 'ידני', qty: 1 }]);
+  });
+  it('leaves out and reports materials that cannot be priced', () => {
+    const c = cost({ items: [{ key: 'sale_product:cake', name: 'עוגה', qty: 2 }], materials: [mat('choc', 'גרם', 40, 0), mat('box', 'יחידה', 5, 0)] });
+    expect(c.total).toBe(10);
+    expect(c.unpriced.map(u => u.name)).toEqual(['choc']);
   });
 });
 

@@ -10,6 +10,9 @@
 // Other expenses: the monthly average per category over recent months. A month
 // whose bookkeeping clearly isn't in yet is left out by default.
 //
+// The other way to look at materials (costOfOrders): what the materials in the
+// ordered products cost, whatever is in stock — nothing about purchasing.
+//
 // Everything is before VAT, like the rest of /finance.
 import { round2 } from '@/lib/finance';
 import {
@@ -32,6 +35,9 @@ export function rowBill(row: CostRow, recipesById: Map<string, CostRecipe>, rawB
   const lump = parts.length ? 0 : Number(row.עלות_חומרים_ידנית) || 0;
   return lines.length || lump ? { lines, lump } : null;
 }
+
+const NO_PRICE = 'אין מחיר';
+const SUSPICIOUS = 'מחיר חשוד (מחיר לק״ג על יחידה של גרם)';
 
 // ── Raw materials to buy ──────────────────────────────────────────────────
 export type Period = 'before' | 'target';
@@ -154,7 +160,7 @@ export function forecastMaterials(input: {
     const topUp = m.min > 0 ? Math.max(0, m.min - (available - needed + buy)) : 0;
     if (!(needed > 0) && !(topUp > 0)) continue;
     const price = netUnitPrice(m);
-    const bad = !(Number(price) > 0) ? 'אין מחיר' : isSuspiciousPrice(m) ? 'מחיר חשוד (מחיר לק״ג על יחידה של גרם)' : null;
+    const bad = !(Number(price) > 0) ? NO_PRICE : isSuspiciousPrice(m) ? SUSPICIOUS : null;
     if (bad && buy + topUp > 0) unpriced.set(m.שם_חומר_גלם, bad);
     const p = bad ? 0 : Number(price);
     rows.push({
@@ -172,6 +178,68 @@ export function forecastMaterials(input: {
     noCost: [...noCost.values()],
     unpriced: [...unpriced].map(([name, reason]) => ({ name, reason })),
   };
+}
+
+// ── Materials cost of the ordered products, stock ignored ─────────────────
+export interface OrderedProductRow {
+  name: string;
+  qty: number;
+  /** Materials in one unit, before VAT. */
+  unitCost: number;
+  cost: number;
+}
+
+export interface OrdersCost {
+  rows: OrderedProductRow[];
+  total: number;
+  noCost: { name: string; qty: number }[];
+  unpriced: { name: string; reason: string }[];
+}
+
+export function costOfOrders(input: {
+  /** Every ordered item of the month, made or not. */
+  items: { key: string | null; name: string; qty: number }[];
+  unspecifiedPetitFours: number;
+  bills: Map<string, Bill>;
+  materials: CostRawMaterial[];
+}): OrdersCost {
+  const byId = new Map(input.materials.map(m => [m.id, m]));
+  const unpriced = new Map<string, string>();
+  const noCost: { name: string; qty: number }[] = [];
+  const rows: OrderedProductRow[] = [];
+
+  /** ₪ of materials in one unit; `report` lists the ones that can't be priced. */
+  const unitCost = (b: Bill, report: boolean) => b.lump + b.lines.reduce((s, l) => {
+    const m = byId.get(l.materialId);
+    const f = m ? unitFactor(l.unit, m.יחידת_מידה) : null;
+    const price = m ? netUnitPrice(m) : null;
+    const issue = !m ? 'חומר הגלם נמחק'
+      : f == null ? `יחידות לא תואמות (${l.unit} במתכון, ${m.יחידת_מידה} במלאי)`
+        : !(Number(price) > 0) ? NO_PRICE : isSuspiciousPrice(m) ? SUSPICIOUS : null;
+    if (issue && report) unpriced.set(m?.שם_חומר_גלם ?? 'חומר גלם שנמחק', issue);
+    return issue ? s : s + l.qty * f! * Number(price);
+  }, 0);
+
+  const grouped = new Map<string, { key: string | null; name: string; qty: number }>();
+  for (const i of input.items) {
+    const id = i.key ?? `name:${i.name}`;
+    const g = grouped.get(id);
+    if (g) g.qty += i.qty; else grouped.set(id, { ...i });
+  }
+  const add = (name: string, qty: number, unit: number) => rows.push({ name, qty, unitCost: unit, cost: round2(qty * unit) });
+  for (const g of grouped.values()) {
+    const bill = g.key ? input.bills.get(g.key) : undefined;
+    if (bill) add(g.name, g.qty, unitCost(bill, true));
+    else noCost.push({ name: g.name, qty: g.qty });
+  }
+  if (input.unspecifiedPetitFours > 0) {
+    const name = 'פטיפורים במארזים בלי בחירת סוגים';
+    const costs = [...input.bills].filter(([k]) => k.startsWith('petit_four:')).map(([, b]) => unitCost(b, false)).filter(c => c > 0);
+    if (costs.length) add(`${name} (הערכה)`, input.unspecifiedPetitFours, costs.reduce((a, b) => a + b, 0) / costs.length);
+    else noCost.push({ name, qty: input.unspecifiedPetitFours });
+  }
+  rows.sort((a, b) => b.cost - a.cost || a.name.localeCompare(b.name, 'he'));
+  return { rows, total: round2(rows.reduce((s, r) => s + r.cost, 0)), noCost, unpriced: [...unpriced].map(([name, reason]) => ({ name, reason })) };
 }
 
 // ── The other monthly expenses ────────────────────────────────────────────
@@ -223,7 +291,9 @@ export function shiftMonth(key: string, n: number): string {
 /** GET /api/finance/forecast response. */
 export interface ForecastData {
   month: string;
-  orders: { target: number; before: number };
+  /** target / before: orders still to be made; all: every active order of the month. */
+  orders: { target: number; before: number; all: number };
   materials: MaterialsForecast;
+  byCost: OrdersCost;
   past: PastMonth[];
 }

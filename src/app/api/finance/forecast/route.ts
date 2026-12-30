@@ -8,7 +8,7 @@ import { fetchAllPages } from '@/lib/supabase/fetch-all';
 import { expenseNet, isBusinessExpense, isLongTermExpense, round2, todayJerusalem, type Expense } from '@/lib/finance';
 import { EXPENSE_CLASSES, buildAssignmentMap, classifyExpense, type AssignmentKind, type ExpenseAssignment, type ExpenseClass } from '@/lib/finance-dashboard';
 import {
-  forecastMaterials, rowBill, shiftMonth, type Bill, type Demand, type ForecastData, type PastMonth, type Period, type StockedMaterial,
+  costOfOrders, forecastMaterials, rowBill, shiftMonth, type Bill, type Demand, type ForecastData, type PastMonth, type Period, type StockedMaterial,
 } from '@/lib/finance-forecast';
 import { COST_COLUMNS, normalizeCostRow } from '@/lib/product-costs-schema';
 import { loadCostMaterialLinks, loadCostRawMaterials, loadCostRecipeLinks, loadCostRecipes } from '@/lib/product-costs-server';
@@ -22,6 +22,8 @@ import { normalizeName } from '@/lib/order-profit';
 const ROUTE = 'finance/forecast';
 /** Orders that still have to be made; ready / sent ones already used their materials. */
 const OPEN_STATUSES = ['חדשה', 'בהכנה'];
+/** Made already — they count for the cost of the month's orders, not for purchasing. */
+const MADE_STATUSES = ['מוכנה למשלוח', 'נשלחה', 'הושלמה בהצלחה'];
 const PAST_MONTHS = 6;
 const MAX_AHEAD = 6;
 
@@ -42,15 +44,15 @@ export async function GET(req: NextRequest) {
     סוג_שורה: string; מוצר_id: string | null; גודל_מארז: unknown; כמות: unknown; שם_פריט_מותאם: string | null;
     מוצרים_למכירה: { שם_מוצר: string } | null; בחירת_פטיפורים_בהזמנה: Selection[] | null;
   };
-  type Order = { id: string; תאריך_אספקה: string; סוג_הזמנה: string | null; מוצרים_בהזמנה: Line[] | null };
+  type Order = { id: string; תאריך_אספקה: string; סוג_הזמנה: string | null; סטטוס_הזמנה: string; מוצרים_בהזמנה: Line[] | null };
   type Paged<T> = PromiseLike<{ data: T[] | null; error: { message: string; code?: string } | null }>;
 
   const [ordersRes, productsRes, petitRes, stockRes, recipesRes, rawRes, linksRes, matLinksRes, costRes, expensesRes, classesRes] = await Promise.all([
     fetchAllPages<Order>((a, b) => supabase.from('הזמנות').select(`
-        id, תאריך_אספקה, סוג_הזמנה,
+        id, תאריך_אספקה, סוג_הזמנה, סטטוס_הזמנה,
         מוצרים_בהזמנה(סוג_שורה, מוצר_id, גודל_מארז, כמות, שם_פריט_מותאם, מוצרים_למכירה(שם_מוצר),
           בחירת_פטיפורים_בהזמנה(פטיפור_id, כמות, סוגי_פטיפורים(שם_פטיפור)))`)
-      .in('סטטוס_הזמנה', OPEN_STATUSES).gte('תאריך_אספקה', today).lt('תאריך_אספקה', `${shiftMonth(month, 1)}-01`)
+      .in('סטטוס_הזמנה', [...OPEN_STATUSES, ...MADE_STATUSES]).gte('תאריך_אספקה', today).lt('תאריך_אספקה', `${shiftMonth(month, 1)}-01`)
       .order('id').range(a, b) as unknown as Paged<Order>),
     fetchAllPages<{ id: string; שם_מוצר: string; כמות_במלאי: unknown }>((a, b) => supabase.from('מוצרים_למכירה').select('id, שם_מוצר, כמות_במלאי').order('id').range(a, b) as unknown as Paged<{ id: string; שם_מוצר: string; כמות_במלאי: unknown }>),
     supabase.from('סוגי_פטיפורים').select('id, כמות_במלאי'),
@@ -98,26 +100,38 @@ export async function GET(req: NextRequest) {
 
   const demands: Demand[] = [];
   const unspecifiedPetitFours: Record<Period, number> = { before: 0, target: 0 };
-  const counts = { target: 0, before: 0 };
+  const counts = { target: 0, before: 0, all: 0 };
+  // The same lines for the cost of the month's orders, whatever their status.
+  const ordered: { key: string | null; name: string; qty: number }[] = [];
+  let orderedUnspecified = 0;
   for (const o of ordersRes.data) {
     const period: Period = o.תאריך_אספקה.slice(0, 7) === month ? 'target' : 'before';
-    counts[period]++;
+    const open = OPEN_STATUSES.includes(o.סטטוס_הזמנה);
+    const inMonth = period === 'target';
+    if (!open && !inMonth) continue;
+    if (open) counts[period]++;
+    if (inMonth) counts.all++;
+    const add = (d: Demand) => {
+      if (open) demands.push(d);
+      if (inMonth) ordered.push(d);
+    };
     const stocked = o.סוג_הזמנה !== 'סאטמר';
     for (const l of o.מוצרים_בהזמנה ?? []) {
       const qty = Number(l.כמות) || 0;
       if (qty <= 0 || l.סוג_שורה === 'תוספת_תשלום') continue;
       if (l.סוג_שורה === 'מארז') {
         const chosen = (l.בחירת_פטיפורים_בהזמנה ?? []).filter(s => s.פטיפור_id && Number(s.כמות) > 0);
-        for (const s of chosen) demands.push({ key: `petit_four:${s.פטיפור_id}`, name: s.סוגי_פטיפורים?.שם_פטיפור ?? 'פטיפור', qty: Number(s.כמות) * qty, period, deducted: stocked });
+        for (const s of chosen) add({ key: `petit_four:${s.פטיפור_id}`, name: s.סוגי_פטיפורים?.שם_פטיפור ?? 'פטיפור', qty: Number(s.כמות) * qty, period, deducted: stocked });
         const left = (Number(l.גודל_מארז) || 0) - chosen.reduce((s, x) => s + Number(x.כמות), 0);
-        if (left > 0) unspecifiedPetitFours[period] += left * qty;
+        if (left > 0 && open) unspecifiedPetitFours[period] += left * qty;
+        if (left > 0 && inMonth) orderedUnspecified += left * qty;
         continue;
       }
       const name = l.מוצרים_למכירה?.שם_מוצר ?? normalizeName(l.שם_פריט_מותאם) ?? '';
       const byName = l.מוצר_id ? [] : idsByName.get(normalizeName(name)) ?? [];
       const id = l.מוצר_id ?? (byName.length === 1 ? byName[0] : null);
       // Only catalog lines (סוג שורה "מוצר") are taken off the finished stock.
-      demands.push({ key: id ? `sale_product:${id}` : null, name: name || 'פריט ללא שם', qty, period, deducted: stocked && l.סוג_שורה === 'מוצר' && !!l.מוצר_id });
+      add({ key: id ? `sale_product:${id}` : null, name: name || 'פריט ללא שם', qty, period, deducted: stocked && l.סוג_שורה === 'מוצר' && !!l.מוצר_id });
     }
   }
   const stockById = new Map(stockRes.data.map(m => [m.id, m]));
@@ -149,6 +163,7 @@ export async function GET(req: NextRequest) {
   const body: ForecastData = {
     month, orders: counts, past,
     materials: forecastMaterials({ demands, unspecifiedPetitFours, finishedStock, bills, materials }),
+    byCost: costOfOrders({ items: ordered, unspecifiedPetitFours: orderedUnspecified, bills, materials }),
   };
   return NextResponse.json(body);
 }
