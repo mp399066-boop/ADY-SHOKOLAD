@@ -6,11 +6,16 @@ import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { LoadingSpinner } from '@/components/ui/LoadingSpinner';
 import { monthLabel, round2, todayJerusalem } from '@/lib/finance';
-import { averageMonths, defaultMonths, shiftMonth, type ForecastData } from '@/lib/finance-forecast';
+import { averageMonths, defaultMonths, shiftMonth, type ForecastData, type OrdersCost } from '@/lib/finance-forecast';
 import { downloadElementPng, downloadExcel, type Cell } from '@/lib/finance-export';
 import { C, EmptyNote, ExportButtons, ROW_CLS, StatCard, Td, Th, THEAD_STYLE, TOTAL_ROW_STYLE, money } from './shared';
 
 const MONTHS_AHEAD = 3;
+type Mode = 'stock' | 'cost';
+const MODES: { key: Mode; label: string }[] = [
+  { key: 'stock', label: 'עם הזמנת מלאי' },
+  { key: 'cost', label: 'בלי הזמנת מלאי — לפי עלות המוצרים' },
+];
 const qty = (n: number) => (Math.round(n * 100) / 100).toLocaleString('he-IL');
 
 /** Expected expenses of a coming month: open orders + stock + the usual monthly expenses. */
@@ -21,6 +26,7 @@ export default function ForecastTab() {
   const [data, setData] = useState<ForecastData | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [chosen, setChosen] = useState<Set<string>>(new Set());
+  const [mode, setMode] = useState<Mode>('stock');
   const [withTopUp, setWithTopUp] = useState(true);
   const request = useRef(0);
 
@@ -62,8 +68,13 @@ export default function ForecastTab() {
   if (!data) return <div className="space-y-4">{picker}<div className="flex justify-center py-16"><LoadingSpinner /></div></div>;
 
   const m = data.materials;
+  const byCost = data.byCost;
+  const isCost = mode === 'cost';
   const topUp = withTopUp ? m.topUpCost : 0;
-  const materials = round2(m.ordersCost + topUp);
+  const toBuy = round2(m.ordersCost + topUp);
+  const materials = isCost ? byCost.total : toBuy;
+  const orderCount = isCost ? data.orders.all : data.orders.target;
+  const { noCost, unpriced } = isCost ? byCost : m;
   const total = round2(materials + avg.otherTotal);
   // New orders keep coming in, so a usual month's purchases are shown beside it.
   const usual = round2(Math.max(materials, avg.cogs) + avg.otherTotal);
@@ -76,14 +87,22 @@ export default function ForecastTab() {
         name: 'צפי',
         rows: [
           [`צפי הוצאות — ${label} (לפני מע״מ)`, 'סכום'],
-          ['חומרי גלם להזמנות שנרשמו', m.ordersCost],
-          ...(withTopUp ? [['השלמת מלאי למינימום', m.topUpCost] as Cell[]] : []),
+          ['אופן החישוב', MODES.find(x => x.key === mode)!.label],
+          [isCost ? 'עלות חומרי הגלם של המוצרים שהוזמנו' : 'חומרי גלם לקנות להזמנות שנרשמו', isCost ? byCost.total : m.ordersCost],
+          ...(!isCost && withTopUp ? [['השלמת מלאי למינימום', m.topUpCost] as Cell[]] : []),
           ...avg.other.map(o => [o.name, o.amount] as Cell[]),
           ['סה״כ לפי ההזמנות שנרשמו', total],
           ['סה״כ בחודש רגיל', usual],
         ],
       },
-      {
+      isCost ? {
+        name: 'מוצרים שהוזמנו',
+        rows: [
+          ['מוצר', 'כמות', 'עלות חומרים ליחידה לפני מע״מ', 'עלות'],
+          ...byCost.rows.map(r => [r.name, round2(r.qty), round2(r.unitCost), r.cost] as Cell[]),
+          ['סה״כ', '', '', byCost.total],
+        ],
+      } : {
         name: 'חומרי גלם',
         rows: [
           ['חומר גלם', 'יחידה', 'צריך להזמנות', 'יש במלאי', 'לקנות להזמנות', 'השלמה למינימום', 'מחיר ליחידה לפני מע״מ', 'עלות'],
@@ -97,16 +116,27 @@ export default function ForecastTab() {
     <div className="space-y-5">
       <div className="flex flex-wrap items-center gap-3">
         {picker}
-        <label className="flex items-center gap-2 text-sm cursor-pointer" style={{ color: C.text }}>
-          <input type="checkbox" checked={withTopUp} onChange={e => setWithTopUp(e.target.checked)} />
-          לכלול השלמת מלאי למינימום
-        </label>
+        <div className="flex flex-wrap gap-1 p-1 rounded-xl" style={{ backgroundColor: '#F0EAE0' }} role="group" aria-label="אופן החישוב">
+          {MODES.map(x => (
+            <button key={x.key} type="button" aria-pressed={mode === x.key} onClick={() => setMode(x.key)}
+              className="px-3 py-1.5 text-sm rounded-lg"
+              style={mode === x.key ? { backgroundColor: '#fff', color: C.text, fontWeight: 600, boxShadow: '0 1px 4px rgba(58,38,24,0.12)' } : { color: C.sub }}>
+              {x.label}
+            </button>
+          ))}
+        </div>
+        {!isCost && (
+          <label className="flex items-center gap-2 text-sm cursor-pointer" style={{ color: C.text }}>
+            <input type="checkbox" checked={withTopUp} onChange={e => setWithTopUp(e.target.checked)} />
+            לכלול השלמת מלאי למינימום
+          </label>
+        )}
       </div>
 
       <div className="rounded-xl px-4 py-3 text-sm" style={{ backgroundColor: C.amberBg, color: C.text }}>
-        {data.orders.target === 0 ? `עוד לא נרשמו הזמנות פתוחות ל${label}.`
-          : data.orders.target === 1 ? `ל${label} רשומה כרגע הזמנה פתוחה אחת.`
-            : `ל${label} רשומות כרגע ${data.orders.target} הזמנות פתוחות.`}
+        {orderCount === 0 ? `עוד לא נרשמו הזמנות${isCost ? '' : ' פתוחות'} ל${label}.`
+          : orderCount === 1 ? `ל${label} רשומה כרגע הזמנה${isCost ? '' : ' פתוחה'} אחת.`
+            : `ל${label} רשומות כרגע ${orderCount} הזמנות${isCost ? '' : ' פתוחות'}.`}
         {' '}הצפי מתעדכן עם כל הזמנה שנכנסת. עד אז, &quot;חודש רגיל&quot; נותן תמונה קרובה יותר.
       </div>
 
@@ -117,13 +147,16 @@ export default function ForecastTab() {
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
-          <StatCard label="צפי לפי ההזמנות שנרשמו" value={money(total)} sub="חומרי גלם + הוצאות קבועות" tone="red" icon={TrendingDown} />
-          <StatCard label="צפי לחודש רגיל" value={money(usual)} sub={`קניות של ${money(Math.max(materials, avg.cogs))} + הוצאות קבועות`} tone="amber" icon={CalendarClock} />
-          <StatCard label="חומרי גלם לקנות" value={money(materials)} sub={withTopUp ? `${money(m.ordersCost)} להזמנות · ${money(m.topUpCost)} השלמת מלאי` : 'להזמנות שנרשמו'} icon={Package} />
+          <StatCard label="צפי לפי ההזמנות שנרשמו" value={money(total)} sub={isCost ? 'עלות המוצרים + הוצאות קבועות' : 'קניית חומרי גלם + הוצאות קבועות'} tone="red" icon={TrendingDown} />
+          <StatCard label="צפי לחודש רגיל" value={money(usual)} sub={`חומרי גלם ${money(Math.max(materials, avg.cogs))} + הוצאות קבועות`} tone="amber" icon={CalendarClock} />
+          {isCost
+            ? <StatCard label="עלות חומרי הגלם במוצרים שהוזמנו" value={money(materials)} sub={`לעומת ${money(toBuy)} שצריך לקנות בפועל`} icon={Package} />
+            : <StatCard label="חומרי גלם לקנות" value={money(materials)} sub={withTopUp ? `${money(m.ordersCost)} להזמנות · ${money(m.topUpCost)} השלמת מלאי` : 'להזמנות שנרשמו'} icon={Package} />}
           <StatCard label="הוצאות קבועות" value={money(avg.otherTotal)} sub={chosen.size ? `ממוצע של ${chosen.size === 1 ? 'חודש אחד' : `${chosen.size} חודשים`}` : 'לא נבחרו חודשים'} icon={Receipt} />
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-5 gap-5 items-start">
+          {isCost ? <OrderedProducts data={byCost} label={label} /> : (
           <Card className="!p-0 overflow-hidden lg:col-span-3">
             <div className="px-5 py-3" style={{ borderBottom: `1px solid ${C.border}` }}>
               <h3 className="text-sm font-semibold" style={{ color: C.text }}>חומרי גלם — לפי הזמנות ומלאי</h3>
@@ -167,6 +200,7 @@ export default function ForecastTab() {
               </div>
             )}
           </Card>
+          )}
 
           <Card className="!p-0 overflow-hidden lg:col-span-2">
             <div className="px-5 py-3 space-y-2" style={{ borderBottom: `1px solid ${C.border}` }}>
@@ -203,14 +237,46 @@ export default function ForecastTab() {
           </Card>
         </div>
 
-        {(m.noCost.length > 0 || m.unpriced.length > 0) && (
+        {(noCost.length > 0 || unpriced.length > 0) && (
           <div className="rounded-xl px-4 py-3 text-sm space-y-1" style={{ backgroundColor: C.amberBg, color: C.text }}>
             <p className="font-semibold">לא נכלל בצפי כי חסרים נתונים:</p>
-            {m.noCost.length > 0 && <p>מוצרים בלי מתכון או עלות: {m.noCost.map(x => `${x.name} (${qty(x.qty)})`).join(', ')}</p>}
-            {m.unpriced.length > 0 && <p>חומרי גלם: {m.unpriced.map(x => `${x.name} — ${x.reason}`).join(', ')}</p>}
+            {noCost.length > 0 && <p>מוצרים בלי מתכון או עלות: {noCost.map(x => `${x.name} (${qty(x.qty)})`).join(', ')}</p>}
+            {unpriced.length > 0 && <p>חומרי גלם: {unpriced.map(x => `${x.name} — ${x.reason}`).join(', ')}</p>}
           </div>
         )}
       </div>
     </div>
+  );
+}
+
+/** The month's ordered products and what their raw materials cost, whatever is in stock. */
+function OrderedProducts({ data, label }: { data: OrdersCost; label: string }) {
+  return (
+    <Card className="!p-0 overflow-hidden lg:col-span-3">
+      <div className="px-5 py-3" style={{ borderBottom: `1px solid ${C.border}` }}>
+        <h3 className="text-sm font-semibold" style={{ color: C.text }}>המוצרים שהוזמנו ל{label} — לפי עלות</h3>
+        <p className="text-xs mt-0.5" style={{ color: C.sub }}>
+          כל המוצרים שבהזמנות, גם אם הם או חומרי הגלם שלהם כבר במלאי. חומרי גלם בלבד — שכר העבודה נמצא בהוצאות הקבועות.
+        </p>
+      </div>
+      {data.rows.length === 0 ? <div className="p-4"><EmptyNote>אין מוצרים עם עלות בהזמנות של החודש.</EmptyNote></div> : (
+        <div className="overflow-auto" style={{ maxHeight: 520 }} data-export-expand>
+          <table className="w-full">
+            <thead className="sticky top-0" style={THEAD_STYLE}><tr><Th>מוצר</Th><Th>כמות</Th><Th>עלות חומרים ליחידה</Th><Th>עלות</Th></tr></thead>
+            <tbody>
+              {data.rows.map((r, i) => (
+                <tr key={i} className={ROW_CLS} style={{ borderTop: `1px solid ${C.border}` }}>
+                  <Td className="font-medium">{r.name}</Td>
+                  <Td className="tabular-nums">{qty(r.qty)}</Td>
+                  <Td className="tabular-nums" style={{ color: C.sub }}>{money(r.unitCost)}</Td>
+                  <Td className="font-semibold tabular-nums">{money(r.cost)}</Td>
+                </tr>
+              ))}
+              <tr style={TOTAL_ROW_STYLE}><Td className="font-bold">סה״כ</Td><Td /><Td /><Td className="font-bold tabular-nums">{money(data.total)}</Td></tr>
+            </tbody>
+          </table>
+        </div>
+      )}
+    </Card>
   );
 }
