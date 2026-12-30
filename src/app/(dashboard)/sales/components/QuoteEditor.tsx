@@ -8,12 +8,13 @@ import { Button } from '@/components/ui/Button';
 import { Combobox } from '@/components/ui/Combobox';
 import { productSearchText } from '@/lib/normalize';
 import { formatCurrency } from '@/lib/utils';
-import { resolvePriceListEntry } from '@/lib/order-pricing';
+import { defaultPrice } from '@/lib/quote-pricing';
 import { computeQuoteTotals, lineTotal, quoteIsPreVat, type Quote, type QuoteLine } from '@/lib/quotes';
 import type { SalesCatalog } from '@/lib/quotes-server';
+import type { QuoteDraft } from '@/lib/quote-bot';
 import { C } from '../../finance/components/shared';
 
-type Customer = NonNullable<Quote['לקוחות']>;
+export type Customer = NonNullable<Quote['לקוחות']>;
 
 const inputCls = 'h-10 w-full rounded-lg border px-2.5 text-sm bg-white focus:outline-none focus:border-[#C9A46A]';
 const addDaysISO = (n: number) => {
@@ -22,30 +23,23 @@ const addDaysISO = (n: number) => {
   return d.toLocaleDateString('en-CA', { timeZone: 'Asia/Jerusalem' });
 };
 
-/** Default unit price for a product by customer type: business list → retail list → base price. */
-function defaultPrice(catalog: SalesCatalog, productId: string, customerType: string | null | undefined, qty: number): number {
-  const p = catalog.products.find(x => x.id === productId);
-  const type = customerType === 'עסקי - כמות' ? 'business_quantity'
-    : customerType === 'עסקי' || customerType === 'עסקי - קבוע' ? 'business_fixed' : 'retail';
-  const entry = resolvePriceListEntry(catalog.priceList, productId, type, qty)
-    ?? resolvePriceListEntry(catalog.priceList, productId, 'retail', qty);
-  return entry?.מחיר ?? p?.basePrice ?? 0;
-}
-
-export default function QuoteEditor({ quote, onClose, onSaved }: {
+export default function QuoteEditor({ quote, draft, onClose, onSaved }: {
   quote: Quote | null;
+  /** A new quote prepared by the quote bot, opened for review. */
+  draft?: QuoteDraft | null;
   onClose: () => void;
   onSaved: (q: Quote) => void;
 }) {
+  const initial = quote ?? draft ?? null;
   const [catalog, setCatalog] = useState<SalesCatalog | null>(null);
-  const [customer, setCustomer] = useState<Customer | null>(quote?.לקוחות ?? null);
-  const [lines, setLines] = useState<QuoteLine[]>(quote?.פריטים ?? []);
-  const [discountType, setDiscountType] = useState<Quote['סוג_הנחה']>(quote?.סוג_הנחה ?? 'ללא');
-  const [discountValue, setDiscountValue] = useState(quote?.ערך_הנחה ?? 0);
-  const [shipping, setShipping] = useState(quote?.דמי_משלוח ?? 0);
-  const [validUntil, setValidUntil] = useState(quote ? quote.תוקף_עד ?? '' : addDaysISO(14));
-  const [deliveryDate, setDeliveryDate] = useState(quote?.תאריך_אספקה_מבוקש ?? '');
-  const [notes, setNotes] = useState(quote?.הערות_ללקוח ?? '');
+  const [customer, setCustomer] = useState<Customer | null>(initial?.לקוחות ?? null);
+  const [lines, setLines] = useState<QuoteLine[]>(initial?.פריטים ?? []);
+  const [discountType, setDiscountType] = useState<Quote['סוג_הנחה']>(initial?.סוג_הנחה ?? 'ללא');
+  const [discountValue, setDiscountValue] = useState(initial?.ערך_הנחה ?? 0);
+  const [shipping, setShipping] = useState(initial?.דמי_משלוח ?? 0);
+  const [validUntil, setValidUntil] = useState(initial ? initial.תוקף_עד ?? '' : addDaysISO(14));
+  const [deliveryDate, setDeliveryDate] = useState(initial?.תאריך_אספקה_מבוקש ?? '');
+  const [notes, setNotes] = useState(initial?.הערות_ללקוח ?? '');
   const [internal, setInternal] = useState(quote?.הערות_פנימיות ?? '');
   const [saving, setSaving] = useState(false);
 
@@ -115,8 +109,20 @@ export default function QuoteEditor({ quote, onClose, onSaved }: {
   };
 
   return (
-    <Modal open onClose={onClose} title={quote ? `עריכת הצעה ${quote.מספר_הצעה}` : 'הצעת מחיר חדשה'} size="xl">
+    <Modal open onClose={onClose} title={quote ? `עריכת הצעה ${quote.מספר_הצעה}` : draft ? 'הצעה שהבוט הכין' : 'הצעת מחיר חדשה'} size="xl">
       <div className="space-y-5">
+        {draft && (
+          <section className="rounded-xl p-3 text-sm space-y-2" style={{ backgroundColor: C.amberBg, border: `1px solid ${C.border}` }}>
+            {draft.summary && <p style={{ color: C.text }}>{draft.summary}</p>}
+            {draft.checks.length > 0 && (
+              <div style={{ color: C.amber }}>
+                <h3 className="font-semibold">לבדיקה לפני השמירה</h3>
+                <ul className="list-disc pr-5 mt-1 space-y-0.5">{draft.checks.map((c, i) => <li key={i}>{c}</li>)}</ul>
+              </div>
+            )}
+          </section>
+        )}
+
         <CustomerPicker value={customer} onChange={setCustomer} />
 
         {/* Lines */}
@@ -203,7 +209,7 @@ export default function QuoteEditor({ quote, onClose, onSaved }: {
   );
 }
 
-function CustomerPicker({ value, onChange }: { value: Customer | null; onChange: (c: Customer | null) => void }) {
+export function CustomerPicker({ value, onChange, autoFocus = true }: { value: Customer | null; onChange: (c: Customer | null) => void; autoFocus?: boolean }) {
   const [q, setQ] = useState('');
   const [results, setResults] = useState<Customer[]>([]);
   const [searching, setSearching] = useState(false);
@@ -237,7 +243,7 @@ function CustomerPicker({ value, onChange }: { value: Customer | null; onChange:
   return (
     <div className="space-y-1.5">
       <label className="text-sm font-semibold" style={{ color: C.text }} htmlFor="quote-customer">לקוח</label>
-      <input id="quote-customer" value={q} onChange={e => setQ(e.target.value)} placeholder="חיפוש לפי שם, טלפון או מייל…" autoFocus
+      <input id="quote-customer" value={q} onChange={e => setQ(e.target.value)} placeholder="חיפוש לפי שם, טלפון או מייל…" autoFocus={autoFocus}
         className={inputCls} style={{ borderColor: C.border }} />
       {searching && <p className="text-xs" style={{ color: C.sub }}>מחפש…</p>}
       {results.length > 0 && (
