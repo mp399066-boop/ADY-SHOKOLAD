@@ -16,6 +16,7 @@ import ExpenseFormModal, { type SupplierOption } from './ExpenseFormModal';
 import ExpenseImportModal from './ExpenseImportModal';
 import SalaryModal, { type EmployeeOption } from './SalaryModal';
 import MorningSyncModal from './MorningSyncModal';
+import { BulkDeleteExpensesModal, BulkEditExpensesModal } from './BulkExpenseModals';
 import type { ClassFocus } from './ExpenseClassModal';
 import { buildAssignmentMap, classifyExpense, EXPENSE_CLASS_LABEL, type ExpenseAssignment } from '@/lib/finance-dashboard';
 
@@ -64,7 +65,8 @@ export default function ExpensesTab({ box, boxReady, expenses, suppliers, employ
   year: number;
   tableReady: boolean;
   hint: string | null;
-  reload: () => void;
+  /** quiet = refresh in place, keeping the filters and scroll position. */
+  reload: (quiet?: boolean) => void;
   /** Dashboard class per category / supplier. */
   assignments: ExpenseAssignment[];
   /** Changes when categories were added, so the form reloads its list. */
@@ -88,6 +90,8 @@ export default function ExpensesTab({ box, boxReady, expenses, suppliers, employ
   const [deleting, setDeleting] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [moving, setMoving] = useState(false);
+  const [bulk, setBulk] = useState<'edit' | 'delete' | null>(null);
+  const bulkDone = () => { setBulk(null); setSelected(new Set()); reload(true); };
 
   // Side box = קופת קורסים / קופת בית (kept out of the business figures).
   const isSide = box !== BUSINESS_BOX;
@@ -146,7 +150,7 @@ export default function ExpensesTab({ box, boxReady, expenses, suppliers, employ
       if (!res.ok) throw new Error(json.error || 'ההעברה נכשלה');
       toast.success(`${json.moved ?? ids.length} הוצאות הועברו ל${EXPENSE_BOX_LABEL[target]}`);
       setSelected(new Set());
-      reload();
+      reload(true);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : 'ההעברה נכשלה');
     } finally {
@@ -176,7 +180,7 @@ export default function ExpensesTab({ box, boxReady, expenses, suppliers, employ
       if (!res.ok) throw new Error(json.error || 'המחיקה נכשלה');
       toast.success('ההוצאה נמחקה');
       setToDelete(null);
-      reload();
+      reload(true);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : 'המחיקה נכשלה');
     } finally {
@@ -268,11 +272,13 @@ export default function ExpensesTab({ box, boxReady, expenses, suppliers, employ
       )}
 
       {selectedVisible.length > 0 && (
-        <div className="flex flex-wrap items-center gap-3 rounded-xl px-4 py-2.5 text-sm" style={{ backgroundColor: '#FBF6EE', border: `1px solid ${C.border}`, color: C.text }}>
+        <div className="sticky top-2 z-20 flex flex-wrap items-center gap-3 rounded-xl px-4 py-2.5 text-sm shadow-md" style={{ backgroundColor: '#FBF6EE', border: `1px solid ${C.border}`, color: C.text }}>
           <span>נבחרו <b>{selectedVisible.length}</b> הוצאות · {money(round2(selectedVisible.reduce((t, e) => t + Number(e.סכום), 0)))} כולל מע״מ</span>
           {targets.map(t => (
             <Button key={t} onClick={() => moveTo(selectedVisible.map(e => e.id), t)} loading={moving}>{MOVE_LABEL[t]}</Button>
           ))}
+          <Button variant="outline" onClick={() => setBulk('edit')} disabled={moving}>עריכה</Button>
+          <Button variant="danger" onClick={() => setBulk('delete')} disabled={moving}>מחיקה</Button>
           <button className="text-xs" style={{ color: C.sub }} onClick={() => setSelected(new Set())}>ביטול הבחירה</button>
         </div>
       )}
@@ -390,10 +396,12 @@ export default function ExpensesTab({ box, boxReady, expenses, suppliers, employ
         )}
       </div>
 
-      <ExpenseFormModal key={categoriesVersion} open={formOpen} initial={formInitial} suppliers={suppliers} longTermReady={longTermReady} boxReady={boxReady} defaultBox={box} onClose={() => setFormOpen(false)} onSaved={reload} />
-      <ExpenseImportModal open={importOpen} onClose={() => setImportOpen(false)} onImported={reload} />
-      <MorningSyncModal open={morningOpen} onClose={() => setMorningOpen(false)} onSynced={reload} year={year} />
-      <SalaryModal open={salaryOpen} onClose={() => setSalaryOpen(false)} onSaved={reload} year={year} employees={employees} expenses={expenses} />
+      <ExpenseFormModal key={categoriesVersion} open={formOpen} initial={formInitial} suppliers={suppliers} longTermReady={longTermReady} boxReady={boxReady} defaultBox={box} onClose={() => setFormOpen(false)} onSaved={() => reload(true)} />
+      <ExpenseImportModal open={importOpen} onClose={() => setImportOpen(false)} onImported={() => reload()} />
+      <MorningSyncModal open={morningOpen} onClose={() => setMorningOpen(false)} onSynced={() => reload()} year={year} />
+      <SalaryModal open={salaryOpen} onClose={() => setSalaryOpen(false)} onSaved={() => reload()} year={year} employees={employees} expenses={expenses} />
+      <BulkEditExpensesModal open={bulk === 'edit'} expenses={selectedVisible} suppliers={suppliers} longTermReady={longTermReady} onClose={() => setBulk(null)} onDone={bulkDone} />
+      <BulkDeleteExpensesModal open={bulk === 'delete'} expenses={selectedVisible} onClose={() => setBulk(null)} onDone={bulkDone} />
       <ConfirmModal
         open={!!toDelete}
         onClose={() => setToDelete(null)}

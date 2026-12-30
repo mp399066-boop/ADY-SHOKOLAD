@@ -32,6 +32,29 @@ export const expenseInputSchema = z.object({
 
 export type ExpenseInput = z.infer<typeof expenseInputSchema>;
 
+const bulkIds = z.array(z.string().uuid('מזהה לא תקין')).min(1, 'לא נבחרו הוצאות').max(1000, 'אפשר לבחור עד 1000 הוצאות בפעם אחת');
+const bulkText = (max: number) => z.string().trim().min(1, 'ערך ריק לא תקין').max(max).optional();
+
+/** Bulk edit / delete of selected expenses. Unknown fields (amounts, box…) are refused. */
+export const expenseBulkSchema = z.discriminatedUnion('action', [
+  z.object({ action: z.literal('delete'), ids: bulkIds }),
+  z.object({
+    action: z.literal('update'),
+    ids: bulkIds,
+    changes: z.object({
+      תאריך:       isoDate.optional(),
+      ספק_id:      z.string().uuid('ספק לא תקין').nullish(),
+      שם_ספק:      bulkText(200),
+      קטגוריה:     bulkText(100),
+      תיאור:       bulkText(500),
+      אמצעי_תשלום: bulkText(100),
+      הערות:       bulkText(1000),
+      מעמ:         z.enum(['included', 'none'], { message: 'מע"מ לא תקין' }).optional(),
+      השקעה_לטווח_ארוך: z.boolean().optional(),
+    }).strict('שדה לא מוכר').refine(c => Object.values(c).some(v => v != null), 'לא נבחר שום שינוי'),
+  }),
+]);
+
 export const EXPENSES_MIGRATION_HINT =
   'טבלת ההוצאות עדיין לא קיימת. יש להריץ את מיגרציה 057 (supabase/migrations/057_expenses.sql) ב-Supabase SQL Editor.';
 
