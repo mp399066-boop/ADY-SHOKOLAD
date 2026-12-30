@@ -4,6 +4,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createAdminClient } from '@/lib/supabase/server';
 import { requireAdminUser, forbiddenResponse } from '@/lib/auth/requireAuthorizedUser';
 import { dbErrorResponse } from '@/lib/api-error';
+import { FIXED_EXPENSES_KEY, parseFixedExpenses } from '@/lib/fixed-expenses';
 import { fetchAllPages } from '@/lib/supabase/fetch-all';
 import { expenseNet, isBusinessExpense, isLongTermExpense, round2, todayJerusalem, type Expense } from '@/lib/finance';
 import { EXPENSE_CLASSES, buildAssignmentMap, classifyExpense, type AssignmentKind, type ExpenseAssignment, type ExpenseClass } from '@/lib/finance-dashboard';
@@ -47,7 +48,7 @@ export async function GET(req: NextRequest) {
   type Order = { id: string; תאריך_אספקה: string; סוג_הזמנה: string | null; סטטוס_הזמנה: string; מוצרים_בהזמנה: Line[] | null };
   type Paged<T> = PromiseLike<{ data: T[] | null; error: { message: string; code?: string } | null }>;
 
-  const [ordersRes, productsRes, petitRes, stockRes, recipesRes, rawRes, linksRes, matLinksRes, costRes, expensesRes, classesRes] = await Promise.all([
+  const [ordersRes, productsRes, petitRes, stockRes, recipesRes, rawRes, linksRes, matLinksRes, costRes, expensesRes, classesRes, fixedRes] = await Promise.all([
     fetchAllPages<Order>((a, b) => supabase.from('הזמנות').select(`
         id, תאריך_אספקה, סוג_הזמנה, סטטוס_הזמנה,
         מוצרים_בהזמנה(סוג_שורה, מוצר_id, גודל_מארז, כמות, שם_פריט_מותאם, מוצרים_למכירה(שם_מוצר),
@@ -65,10 +66,16 @@ export async function GET(req: NextRequest) {
     fetchAllPages<Expense>((a, b) => supabase.from('הוצאות').select('id, תאריך, שם_ספק, קטגוריה, סכום, מעמ, קופה, השקעה_לטווח_ארוך')
       .gte('תאריך', `${firstPast}-01`).lt('תאריך', `${thisMonth}-01`).order('id').range(a, b) as unknown as Paged<Expense>),
     fetchAllPages<{ key: string; value: string | null }>((a, b) => supabase.from('system_config').select('key, value').like('key', 'expense_class:%').order('key').range(a, b)),
+    supabase.from('system_config').select('value').eq('key', FIXED_EXPENSES_KEY).maybeSingle(),
   ]);
   const error = ordersRes.error || productsRes.error || petitRes.error || stockRes.error || recipesRes.error || rawRes.error
-    || linksRes.error || matLinksRes.error || (costRes.error && !isMissingTable(costRes.error) ? costRes.error : null) || expensesRes.error || classesRes.error;
+    || linksRes.error || matLinksRes.error || (costRes.error && !isMissingTable(costRes.error) ? costRes.error : null) || expensesRes.error || classesRes.error || fixedRes.error;
   if (error) return dbErrorResponse(error, ROUTE);
+  const fixed = parseFixedExpenses(fixedRes.data?.value);
+  if (!fixed) {
+    console.error(`[${ROUTE}] stored fixed expenses can't be read`);
+    return NextResponse.json({ error: 'רשימת ההוצאות הקבועות לא נקראת — פנו לתמיכה' }, { status: 500 });
+  }
 
   // ── What each product is made of: its /costs row, else a recipe linked to it ──
   const recipesById = new Map(recipesRes.data.map(r => [r.id, r]));
@@ -148,20 +155,18 @@ export async function GET(req: NextRequest) {
     return EXPENSE_CLASSES.includes(cls) ? [{ kind: rest.slice(0, sep) as AssignmentKind, name: rest.slice(sep + 1), cls }] : [];
   });
   const map = buildAssignmentMap(assignments);
-  const past: PastMonth[] = Array.from({ length: PAST_MONTHS }, (_, i) => ({ key: shiftMonth(firstPast, i), cogs: 0, other: {}, total: 0, spent: 0 }));
+  const past: PastMonth[] = Array.from({ length: PAST_MONTHS }, (_, i) => ({ key: shiftMonth(firstPast, i), cogs: 0, spent: 0 }));
   const pastByKey = new Map(past.map(p => [p.key, p]));
   for (const e of expensesRes.data) {
     const p = pastByKey.get(e.תאריך.slice(0, 7));
     if (!p || !isBusinessExpense(e) || isLongTermExpense(e)) continue;
     const net = expenseNet(e);
-    p.total = round2(p.total + net);
     if (net > 0) p.spent = round2(p.spent + net);
     if (classifyExpense(e, map).cls === 'cogs') p.cogs = round2(p.cogs + net);
-    else p.other[e.קטגוריה] = round2((p.other[e.קטגוריה] ?? 0) + net);
   }
 
   const body: ForecastData = {
-    month, orders: counts, past,
+    month, orders: counts, past, fixed,
     materials: forecastMaterials({ demands, unspecifiedPetitFours, finishedStock, bills, materials }),
     byCost: costOfOrders({ items: ordered, unspecifiedPetitFours: orderedUnspecified, bills, materials }),
   };

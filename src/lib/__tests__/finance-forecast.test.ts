@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  averageMonths, costOfOrders, defaultMonths, forecastMaterials, rowBill, shiftMonth, unitsToMake,
+  averagePurchases, costOfOrders, defaultMonths, forecastMaterials, rowBill, shiftMonth, unitsToMake,
   type Bill, type Demand, type PastMonth, type StockedMaterial,
 } from '@/lib/finance-forecast';
 import type { CostRecipe, CostRow } from '@/lib/product-costs';
@@ -108,22 +108,18 @@ it('bill of a cost row covers layers, direct materials and manual amounts', () =
   expect(rowBill({ ...row, חומרים_לפי_מתכון: false, חומרים: [], עלות_חומרים_ידנית: null }, recipes, new Map())).toBeNull();
 });
 
-describe('usual monthly expenses', () => {
+describe('usual month', () => {
   const months: PastMonth[] = [
-    { key: '2026-08', cogs: 20000, other: { משכורות: 15000, שכירות: 5000 }, total: 40000, spent: 40000 },
-    { key: '2026-09', cogs: 10000, other: { משכורות: 13000, זיכוי: -900 }, total: 9000, spent: 30000 },
-    { key: '2026-10', cogs: 0, other: {}, total: 0, spent: 0 },
-    { key: '2026-11', cogs: 300, other: { שכירות: 5000 }, total: 7000, spent: 7000 },
+    { key: '2026-08', cogs: 20000, spent: 40000 }, { key: '2026-09', cogs: 10000, spent: 30000 },
+    { key: '2026-10', cogs: 0, spent: 0 }, { key: '2026-11', cogs: 300, spent: 7000 },
   ];
   it('leaves out months whose bookkeeping is missing', () => {
     expect(defaultMonths(months)).toEqual(['2026-08', '2026-09']);
     expect(defaultMonths([])).toEqual([]);
   });
-  it('averages per category over the chosen months, credits aside', () => {
-    expect(averageMonths(months, new Set(['2026-08', '2026-09']))).toEqual({
-      cogs: 15000, other: [{ name: 'משכורות', amount: 14000 }, { name: 'שכירות', amount: 2500 }], otherTotal: 16500,
-    });
-    expect(averageMonths(months, new Set()).otherTotal).toBe(0);
+  it('averages raw-material purchases over the chosen months', () => {
+    expect(averagePurchases(months, new Set(['2026-08', '2026-09']))).toBe(15000);
+    expect(averagePurchases(months, new Set())).toBe(0);
   });
   it('month arithmetic crosses the year', () => {
     expect([shiftMonth('2026-12', 1), shiftMonth('2027-01', -6), shiftMonth('2026-11', 14)]).toEqual(['2027-01', '2026-07', '2028-01']);
