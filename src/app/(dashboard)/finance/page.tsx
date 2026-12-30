@@ -12,13 +12,14 @@ import ExpenseClassModal, { type ClassFocus } from './components/ExpenseClassMod
 import CoursesIncomeCard from './components/CoursesIncomeCard';
 import IncomeTab from './components/IncomeTab';
 import ExpensesTab from './components/ExpensesTab';
+import ForecastTab from './components/ForecastTab';
 import ProfitLossTab from './components/ProfitLossTab';
 import FullReportModal from './components/FullReportModal';
 import type { SupplierOption } from './components/ExpenseFormModal';
 import type { EmployeeOption } from './components/SalaryModal';
 import { C } from './components/shared';
 
-type TabKey = 'dashboard' | 'income' | 'expenses' | 'courses' | 'home' | 'pnl';
+type TabKey = 'dashboard' | 'income' | 'expenses' | 'courses' | 'home' | 'pnl' | 'forecast';
 
 const selectCls = 'h-9 pr-8 pl-8 text-sm font-medium rounded-lg border border-[#E2D6C6] bg-white text-[#2A1C10] shadow-sm appearance-none cursor-pointer hover:border-[#C9A46A] focus:outline-none focus:ring-2 focus:ring-[#C9A46A]/30 focus:border-[#C9A46A]';
 
@@ -183,7 +184,7 @@ export default function FinancePage() {
             <FileDown size={16} />
             דוח מלא (PDF / אקסל)
           </button>
-          {!isExpensesTab && (
+          {!isExpensesTab && tab !== 'forecast' && (
             <FilterSelect icon={ListFilter} value={basis} onChange={e => setBasis(e.target.value as DateBasis)} aria-label="שיוך הזמנה לחודש">
               <option value="order">הזמנות לפי תאריך הזמנה</option>
               <option value="delivery">הזמנות לפי תאריך אספקה</option>
@@ -200,6 +201,7 @@ export default function FinancePage() {
           { key: 'courses', label: 'קופת קורסים', count: expensesReady ? coursesExpenses.length : undefined },
           { key: 'home', label: 'קופת בית', count: expensesReady ? homeExpenses.length : undefined },
           { key: 'pnl', label: 'רווח והפסד' },
+          { key: 'forecast', label: 'צפי הוצאות' },
         ] as { key: TabKey; label: string; count?: number }[]).map(t => {
           const active = tab === t.key;
           return (
@@ -226,7 +228,9 @@ export default function FinancePage() {
         </div>
       )}
 
-      {tabError ? (
+      {tab === 'forecast' ? (
+        <ForecastTab />
+      ) : tabError ? (
         <div className="rounded-xl p-4 text-sm" style={{ backgroundColor: C.redBg, color: C.red }}>{tabError}</div>
       ) : loading ? (
         <div className="flex justify-center py-16"><LoadingSpinner /></div>
