@@ -1,6 +1,7 @@
 'use client';
 
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import toast from 'react-hot-toast';
 import { CalendarClock, Package, Receipt, TrendingDown } from 'lucide-react';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
@@ -8,8 +9,10 @@ import { LoadingSpinner } from '@/components/ui/LoadingSpinner';
 import { monthLabel, round2, todayJerusalem } from '@/lib/finance';
 import { averagePurchases, defaultMonths, shiftMonth, type ForecastData, type OrdersCost } from '@/lib/finance-forecast';
 import { downloadElementPng, downloadExcel, type Cell } from '@/lib/finance-export';
-import { fixedTotal, groupFixed } from '@/lib/fixed-expenses';
-import FixedExpensesModal from './FixedExpensesModal';
+import { fixedAmount, fixedTotal, groupFixed, type FixedExpense } from '@/lib/fixed-expenses';
+import { ConfirmModal } from '@/components/ui/ConfirmModal';
+import { IconEdit, IconTrash } from '@/components/icons';
+import FixedExpensesModal, { saveFixedExpenses } from './FixedExpensesModal';
 import { C, EmptyNote, ExportButtons, ROW_CLS, StatCard, Td, Th, THEAD_STYLE, TOTAL_ROW_STYLE, money } from './shared';
 
 const MONTHS_AHEAD = 3;
@@ -29,7 +32,10 @@ export default function ForecastTab() {
   const [error, setError] = useState<string | null>(null);
   const [chosen, setChosen] = useState<Set<string>>(new Set());
   const [mode, setMode] = useState<Mode>('stock');
-  const [editFixed, setEditFixed] = useState(false);
+  /** Open editor; `row` = the list row to jump to. */
+  const [editFixed, setEditFixed] = useState<{ row: number | null } | null>(null);
+  const [toRemove, setToRemove] = useState<FixedExpense | null>(null);
+  const [removing, setRemoving] = useState(false);
   const [withTopUp, setWithTopUp] = useState(true);
   const request = useRef(0);
 
@@ -79,8 +85,22 @@ export default function ForecastTab() {
   const orderCount = isCost ? data.orders.all : data.orders.target;
   const { noCost, unpriced } = isCost ? byCost : m;
   const fixedList = data.fixed;
-  const fixed = fixedTotal(fixedList);
-  const missingFixed = fixedList.filter(e => e.active && e.amount == null);
+  const credit = data.credit.average;
+  const fixed = fixedTotal(fixedList, credit);
+  const missingFixed = fixedList.filter(e => e.active && fixedAmount(e, credit) == null);
+  const setFixed = (list: FixedExpense[]) => setData(d => (d ? { ...d, fixed: list } : d));
+  const removeFixed = async () => {
+    setRemoving(true);
+    try {
+      setFixed(await saveFixedExpenses(fixedList.filter(e => e !== toRemove)));
+      setToRemove(null);
+      toast.success('ההוצאה הוסרה מהרשימה');
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'המחיקה נכשלה');
+    } finally {
+      setRemoving(false);
+    }
+  };
   const total = round2(materials + fixed);
   // New orders keep coming in, so a usual month's purchases are shown beside it.
   const usual = round2(Math.max(materials, purchases) + fixed);
@@ -96,7 +116,7 @@ export default function ForecastTab() {
           ['אופן החישוב', MODES.find(x => x.key === mode)!.label],
           [isCost ? 'עלות חומרי הגלם של המוצרים שהוזמנו' : 'חומרי גלם לקנות להזמנות שנרשמו', isCost ? byCost.total : m.ordersCost],
           ...(!isCost && withTopUp ? [['השלמת מלאי למינימום', m.topUpCost] as Cell[]] : []),
-          ...fixedList.filter(e => e.active).map(e => [e.group ? `${e.group} — ${e.name}` : e.name, e.amount ?? 'חסר סכום'] as Cell[]),
+          ...fixedList.filter(e => e.active).map(e => [e.group ? `${e.group} — ${e.name}` : e.name, fixedAmount(e, credit) ?? 'חסר סכום'] as Cell[]),
           ['סה״כ הוצאות קבועות', fixed],
           ['סה״כ לפי ההזמנות שנרשמו', total],
           ['סה״כ בחודש רגיל', usual],
@@ -213,7 +233,7 @@ export default function ForecastTab() {
             <Card className="!p-0 overflow-hidden">
               <div className="px-5 py-3 flex items-center justify-between gap-2" style={{ borderBottom: `1px solid ${C.border}` }}>
                 <h3 className="text-sm font-semibold" style={{ color: C.text }}>הוצאות קבועות לחודש</h3>
-                <span data-export-hide><Button size="sm" variant="outline" onClick={() => setEditFixed(true)}>עריכת הרשימה</Button></span>
+                <span data-export-hide><Button size="sm" variant="outline" onClick={() => setEditFixed({ row: null })}>עריכת הרשימה</Button></span>
               </div>
               {data.fixed.length === 0 ? <div className="p-4"><EmptyNote>עוד לא הוזנו הוצאות קבועות. אפשר להוסיף אותן ב&quot;עריכת הרשימה&quot;.</EmptyNote></div> : (
                 <table className="w-full">
@@ -222,20 +242,37 @@ export default function ForecastTab() {
                       <Fragment key={g.group}>
                         {g.group && (
                           <tr style={{ borderTop: `1px solid ${C.border}`, backgroundColor: C.soft }}>
-                            <Td className="font-semibold">{g.group}</Td><Td className="tabular-nums" style={{ color: C.sub }}>{money(fixedTotal(g.items))}</Td>
+                            <Td className="font-semibold">{g.group}</Td><Td className="tabular-nums" style={{ color: C.sub }}>{money(fixedTotal(g.items, credit))}</Td><Td />
                           </tr>
                         )}
                         {g.items.map((e, i) => (
                           <tr key={i} style={{ borderTop: `1px solid ${C.border}`, opacity: e.active ? 1 : 0.5 }}>
-                            <Td className={g.group ? '!whitespace-normal !pr-8' : '!whitespace-normal font-medium'}>{e.name}{!e.active && ' (לא נספר)'}</Td>
-                            <Td className="tabular-nums" style={e.amount == null ? { color: C.amber } : undefined}>{e.amount == null ? 'חסר סכום' : money(e.amount)}</Td>
+                            <Td className={g.group ? '!whitespace-normal !pr-8' : '!whitespace-normal font-medium'}>{e.name}{!e.active && ' (לא נספר)'}
+                              {e.percent != null && <span className="block text-[11px] font-normal" style={{ color: C.sub }}>{e.percent}% מהאשראי{e.amount ? `, מינימום ${money(e.amount)}` : ''}</span>}
+                            </Td>
+                            <Td className="tabular-nums" style={fixedAmount(e, credit) == null ? { color: C.amber } : undefined}>
+                              {fixedAmount(e, credit) == null
+                                ? <button type="button" className="underline decoration-dotted underline-offset-4" onClick={() => setEditFixed({ row: fixedList.indexOf(e) })}>למילוי סכום</button>
+                                : money(fixedAmount(e, credit)!)}
+                            </Td>
+                            <Td className="!px-2">
+                              <span className="flex gap-1" data-export-hide>
+                                <button type="button" title="עריכה" aria-label={`עריכת ${e.name}`} onClick={() => setEditFixed({ row: fixedList.indexOf(e) })} className="p-1" style={{ color: C.brand }}><IconEdit className="w-3.5 h-3.5" /></button>
+                                <button type="button" title="מחיקה" aria-label={`מחיקת ${e.name}`} onClick={() => setToRemove(e)} className="p-1" style={{ color: C.red }}><IconTrash className="w-3.5 h-3.5" /></button>
+                              </span>
+                            </Td>
                           </tr>
                         ))}
                       </Fragment>
                     ))}
-                    <tr style={TOTAL_ROW_STYLE}><Td className="font-bold">סה״כ</Td><Td className="font-bold tabular-nums">{money(fixed)}</Td></tr>
+                    <tr style={TOTAL_ROW_STYLE}><Td className="font-bold">סה״כ</Td><Td className="font-bold tabular-nums">{money(fixed)}</Td><Td /></tr>
                   </tbody>
                 </table>
+              )}
+              {fixedList.some(e => e.percent != null) && (
+                <p className="px-5 py-3 text-xs" style={{ color: C.sub, borderTop: `1px solid ${C.border}` }}>
+                  העמלות באחוזים לפי ממוצע של {money(credit)} באשראי לחודש ({data.credit.months.map(x => `${monthLabel(x.key)}: ${money(x.amount)}`).join(' · ')}). נספרות הזמנות ששולמו באשראי, כולל מע״מ ומשלוח, בלי קורסים ובית.
+                </p>
               )}
             </Card>
 
@@ -272,8 +309,10 @@ export default function ForecastTab() {
         )}
       </div>
 
-      <FixedExpensesModal open={editFixed} list={data.fixed} onClose={() => setEditFixed(false)}
-        onSaved={list => { setData(d => (d ? { ...d, fixed: list } : d)); setEditFixed(false); }} />
+      <FixedExpensesModal open={!!editFixed} list={data.fixed} credit={credit} focusIndex={editFixed?.row ?? null} onClose={() => setEditFixed(null)}
+        onSaved={list => { setFixed(list); setEditFixed(null); }} />
+      <ConfirmModal open={!!toRemove} title="מחיקת הוצאה קבועה" description={`למחוק את "${toRemove?.name ?? ''}" מהרשימה?`} confirmLabel="מחיקה"
+        loading={removing} onConfirm={() => void removeFixed()} onClose={() => setToRemove(null)} />
     </div>
   );
 }
