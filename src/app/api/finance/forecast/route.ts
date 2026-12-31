@@ -4,10 +4,15 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createAdminClient } from '@/lib/supabase/server';
 import { requireAdminUser, forbiddenResponse } from '@/lib/auth/requireAuthorizedUser';
 import { dbErrorResponse } from '@/lib/api-error';
-import { FIXED_EXPENSES_KEY, parseFixedExpenses } from '@/lib/fixed-expenses';
+import { MANUAL_INCOME_COLUMNS } from '@/lib/finance-income-schema';
+import { manualIncomeToFinanceOrder, type ManualIncome } from '@/lib/finance-manual-income';
+import { FIXED_EXPENSES_KEY, isCreditMethod, parseFixedExpenses } from '@/lib/fixed-expenses';
 import { fetchAllPages } from '@/lib/supabase/fetch-all';
-import { expenseNet, isBusinessExpense, isLongTermExpense, round2, todayJerusalem, type Expense } from '@/lib/finance';
-import { EXPENSE_CLASSES, buildAssignmentMap, classifyExpense, type AssignmentKind, type ExpenseAssignment, type ExpenseClass } from '@/lib/finance-dashboard';
+import {
+  expenseNet, isBusinessExpense, isCountableOrder, isLongTermExpense, round2, toFinanceOrder, todayJerusalem,
+  type Expense, type FinanceOrderSource,
+} from '@/lib/finance';
+import { EXPENSE_CLASSES, buildAssignmentMap, businessIncome, classifyExpense, type AssignmentKind, type ExpenseAssignment, type ExpenseClass } from '@/lib/finance-dashboard';
 import {
   costOfOrders, forecastMaterials, rowBill, shiftMonth, type Bill, type Demand, type ForecastData, type PastMonth, type Period, type StockedMaterial,
 } from '@/lib/finance-forecast';
@@ -27,6 +32,10 @@ const OPEN_STATUSES = ['חדשה', 'בהכנה'];
 const MADE_STATUSES = ['מוכנה למשלוח', 'נשלחה', 'הושלמה בהצלחה'];
 const PAST_MONTHS = 6;
 const MAX_AHEAD = 6;
+/** Full months of card sales averaged for the clearing fees. */
+const CREDIT_MONTHS = 3;
+const FINANCE_ORDER_COLUMNS =
+  'id, מספר_הזמנה, תאריך_הזמנה, תאריך_אספקה, סטטוס_הזמנה, סטטוס_תשלום, סוג_הזמנה, אופן_תשלום, סך_הכל_לתשלום, דמי_משלוח, לקוח_id, לקוחות(שם_פרטי, שם_משפחה, סוג_לקוח, פטור_ממעמ)';
 
 export async function GET(req: NextRequest) {
   const auth = await requireAdminUser();
@@ -39,6 +48,7 @@ export async function GET(req: NextRequest) {
   }
   const supabase = createAdminClient();
   const firstPast = shiftMonth(thisMonth, -PAST_MONTHS);
+  const firstCredit = shiftMonth(thisMonth, -CREDIT_MONTHS);
 
   type Selection = { פטיפור_id: string | null; כמות: unknown; סוגי_פטיפורים: { שם_פטיפור: string } | null };
   type Line = {
@@ -48,7 +58,7 @@ export async function GET(req: NextRequest) {
   type Order = { id: string; תאריך_אספקה: string; סוג_הזמנה: string | null; סטטוס_הזמנה: string; מוצרים_בהזמנה: Line[] | null };
   type Paged<T> = PromiseLike<{ data: T[] | null; error: { message: string; code?: string } | null }>;
 
-  const [ordersRes, productsRes, petitRes, stockRes, recipesRes, rawRes, linksRes, matLinksRes, costRes, expensesRes, classesRes, fixedRes] = await Promise.all([
+  const [ordersRes, productsRes, petitRes, stockRes, recipesRes, rawRes, linksRes, matLinksRes, costRes, expensesRes, classesRes, fixedRes, paidRes, manualRes, incomeBoxRes] = await Promise.all([
     fetchAllPages<Order>((a, b) => supabase.from('הזמנות').select(`
         id, תאריך_אספקה, סוג_הזמנה, סטטוס_הזמנה,
         מוצרים_בהזמנה(סוג_שורה, מוצר_id, גודל_מארז, כמות, שם_פריט_מותאם, מוצרים_למכירה(שם_מוצר),
@@ -67,9 +77,15 @@ export async function GET(req: NextRequest) {
       .gte('תאריך', `${firstPast}-01`).lt('תאריך', `${thisMonth}-01`).order('id').range(a, b) as unknown as Paged<Expense>),
     fetchAllPages<{ key: string; value: string | null }>((a, b) => supabase.from('system_config').select('key, value').like('key', 'expense_class:%').order('key').range(a, b)),
     supabase.from('system_config').select('value').eq('key', FIXED_EXPENSES_KEY).maybeSingle(),
+    fetchAllPages<FinanceOrderSource>((a, b) => supabase.from('הזמנות').select(FINANCE_ORDER_COLUMNS)
+      .eq('סטטוס_תשלום', 'שולם').gte('תאריך_הזמנה', `${firstCredit}-01`).lt('תאריך_הזמנה', `${thisMonth}-01`).order('id').range(a, b) as unknown as Paged<FinanceOrderSource>),
+    fetchAllPages<ManualIncome>((a, b) => supabase.from('הכנסות_ידניות').select(MANUAL_INCOME_COLUMNS)
+      .gte('תאריך', `${firstCredit}-01`).lt('תאריך', `${thisMonth}-01`).order('id').range(a, b) as unknown as Paged<ManualIncome>),
+    fetchAllPages<{ key: string; value: string | null }>((a, b) => supabase.from('system_config').select('key, value').like('key', 'income_box:%').order('key').range(a, b)),
   ]);
   const error = ordersRes.error || productsRes.error || petitRes.error || stockRes.error || recipesRes.error || rawRes.error
-    || linksRes.error || matLinksRes.error || (costRes.error && !isMissingTable(costRes.error) ? costRes.error : null) || expensesRes.error || classesRes.error || fixedRes.error;
+    || linksRes.error || matLinksRes.error || (costRes.error && !isMissingTable(costRes.error) ? costRes.error : null) || expensesRes.error || classesRes.error || fixedRes.error
+    || paidRes.error || (manualRes.error && !isMissingTable(manualRes.error) ? manualRes.error : null) || incomeBoxRes.error;
   if (error) return dbErrorResponse(error, ROUTE);
   const fixed = parseFixedExpenses(fixedRes.data?.value);
   if (!fixed) {
@@ -165,8 +181,18 @@ export async function GET(req: NextRequest) {
     if (classifyExpense(e, map).cls === 'cogs') p.cogs = round2(p.cogs + net);
   }
 
+  // ── Card sales, business only (no courses / home, no barter) ──
+  const manual = (manualRes.data ?? []).map(x => ({ ...x, סכום: Number(x.סכום) || 0, מעמ: Number(x.מעמ) || 0, שולם: x.שולם !== false }));
+  const incomeBoxes = incomeBoxRes.data.map(r => ({ name: r.key.slice('income_box:'.length), outside: r.value === 'outside' }));
+  const paid = businessIncome([...paidRes.data.filter(isCountableOrder).map(toFinanceOrder), ...manual.map(manualIncomeToFinanceOrder)], manual, incomeBoxes)
+    .filter(o => o.paid && !o.barter && isCreditMethod(o.paymentMethod));
+  const creditMonths = Array.from({ length: CREDIT_MONTHS }, (_, i) => shiftMonth(firstCredit, i)).map(key => ({
+    key, amount: round2(paid.filter(o => o.orderDate?.slice(0, 7) === key).reduce((s, o) => s + o.grossTotal, 0)),
+  }));
+  const credit = { months: creditMonths, average: round2(creditMonths.reduce((s, x) => s + x.amount, 0) / CREDIT_MONTHS) };
+
   const body: ForecastData = {
-    month, orders: counts, past, fixed,
+    month, orders: counts, past, fixed, credit,
     materials: forecastMaterials({ demands, unspecifiedPetitFours, finishedStock, bills, materials }),
     byCost: costOfOrders({ items: ordered, unspecifiedPetitFours: orderedUnspecified, bills, materials }),
   };

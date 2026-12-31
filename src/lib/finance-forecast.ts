@@ -284,5 +284,7 @@ export interface ForecastData {
   byCost: OrdersCost;
   /** The owner's fixed monthly expenses. */
   fixed: FixedExpense[];
+  /** Card sales customers paid (VAT included) in recent full months, for percent fees. */
+  credit: { average: number; months: { key: string; amount: number }[] };
   past: PastMonth[];
 }
