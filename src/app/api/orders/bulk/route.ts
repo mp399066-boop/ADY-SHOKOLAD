@@ -1,12 +1,20 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
 import { createAdminClient } from '@/lib/supabase/server';
 import { requireManagementUser, unauthorizedResponse } from '@/lib/auth/requireAuthorizedUser';
 import { restoreOrderInventory } from '@/lib/inventory-deduct';
-import { serverErrorResponse } from '@/lib/api-error';
+import { dbStepErrorResponse, serverErrorResponse } from '@/lib/api-error';
 import { deleteOrder } from '@/lib/order-delete';
+import { isTaxDocument } from '@/lib/combined-invoice';
+import { logActivity, userActor } from '@/lib/activity-log';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAX_IDS = 500;
+
+const manualInvoiceSchema = z.object({
+  documentType: z.enum(['tax_invoice', 'invoice_receipt', 'receipt'], { message: 'יש לבחור סוג מסמך' }),
+  documentNumber: z.string().trim().max(50, 'מספר המסמך ארוך מדי').optional(),
+});
 
 export async function POST(req: NextRequest) {
   const auth = await requireManagementUser();
@@ -162,6 +170,62 @@ export async function POST(req: NextRequest) {
       }
       console.log(`[bulk-orders] invoice_check — eligible: ${eligible.length}, skipped: ${skipped.length}`);
       return NextResponse.json({ eligible, skipped });
+    }
+
+    // "Already issued in Morning" for several orders at once. Only records the
+    // document here (same row as the order page's manual mark) — nothing is
+    // sent to Morning. Orders that already have such a document are skipped,
+    // so running it twice never creates a second row.
+    if (action === 'mark_manual_invoice') {
+      const parsed = manualInvoiceSchema.safeParse(body);
+      if (!parsed.success) return NextResponse.json({ error: parsed.error.issues[0]?.message ?? 'נתונים לא תקינים' }, { status: 400 });
+      const { documentType, documentNumber } = parsed.data;
+      const orderIds = Array.from(new Set(ids as string[]));
+
+      const { data: rows, error: ordErr } = await supabase
+        .from('הזמנות').select('id, מספר_הזמנה, לקוח_id, סטטוס_הזמנה').in('id', orderIds);
+      if (ordErr) return dbStepErrorResponse(ordErr, 'orders/bulk', 'טעינת ההזמנות נכשלה');
+      const { data: docs, error: docErr } = await supabase
+        .from('חשבוניות').select('הזמנה_id, סוג_מסמך').in('הזמנה_id', orderIds);
+      if (docErr) return dbStepErrorResponse(docErr, 'orders/bulk', 'בדיקת החשבוניות הקיימות נכשלה');
+
+      const wantsTax = isTaxDocument(documentType);
+      const already = new Set(((docs ?? []) as unknown as { הזמנה_id: string; סוג_מסמך: string | null }[])
+        .filter(d => isTaxDocument(d.סוג_מסמך) === wantsTax)
+        .map(d => d.הזמנה_id));
+
+      type OrderRow = { id: string; מספר_הזמנה: string | null; לקוח_id: string | null; סטטוס_הזמנה: string | null };
+      const toMark: OrderRow[] = [];
+      const skipped: { number: string; reason: string }[] = [];
+      for (const o of (rows ?? []) as unknown as OrderRow[]) {
+        const number = String(o.מספר_הזמנה ?? '').trim();
+        if (already.has(o.id)) skipped.push({ number, reason: wantsTax ? 'כבר רשומה חשבונית' : 'כבר רשומה קבלה' });
+        else if (o.סטטוס_הזמנה === 'טיוטה') skipped.push({ number, reason: 'טיוטה' });
+        else if (o.סטטוס_הזמנה === 'בוטלה') skipped.push({ number, reason: 'הזמנה בוטלה' });
+        else toMark.push(o);
+      }
+
+      if (toMark.length > 0) {
+        const { error: insErr } = await supabase.from('חשבוניות').insert(toMark.map(o => ({
+          הזמנה_id: o.id,
+          לקוח_id: o.לקוח_id,
+          מספר_חשבונית: documentNumber ?? '',
+          קישור_חשבונית: null,
+          סכום: 0,
+          סוג_מסמך: documentType,
+          מקור: 'manual_morning',
+          סטטוס: 'issued_manually',
+          נוצר_על_ידי: auth.email ?? null,
+        })));
+        if (insErr) return dbStepErrorResponse(insErr, 'orders/bulk', 'סימון החשבוניות נכשל');
+        await logActivity({
+          actor: userActor(auth), module: 'finance', action: 'manual_documents_marked', status: 'success',
+          entityType: 'order', title: `סומן שהופק מסמך במורנינג ל-${toMark.length} הזמנות`,
+          description: `הזמנות: ${toMark.map(o => o.מספר_הזמנה).filter(Boolean).join(', ')}`,
+          metadata: { order_ids: toMark.map(o => o.id), document_type: documentType }, request: req,
+        });
+      }
+      return NextResponse.json({ marked: toMark.length, skipped });
     }
 
     return NextResponse.json({ error: 'פעולה לא נתמכת' }, { status: 400 });

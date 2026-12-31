@@ -11,6 +11,8 @@ import { PageLoading } from '@/components/ui/LoadingSpinner';
 import { Input, Select, Textarea } from '@/components/ui/Input';
 import { IconWhatsApp, IconEdit, IconChevronLeft, IconPlus } from '@/components/icons';
 import { CustomerOrdersModal } from '@/components/customers/CustomerOrdersModal';
+import { BulkOrdersEditModal } from '@/components/orders/BulkOrdersEditModal';
+import { isTaxDocument } from '@/lib/combined-invoice';
 import { CustomerCommunication } from '@/components/CustomerCommunication';
 import { formatDate, formatCurrency } from '@/lib/utils';
 import { balanceShown, vatAddedOnTop, type PaymentLike } from '@/lib/order-balance';
@@ -289,6 +291,13 @@ export default function CustomerDetailPage() {
   const [invoiceOrder, setInvoiceOrder] = useState<InvoiceOrderData | null>(null);
   const [invoiceLoading, setInvoiceLoading] = useState(false);
   const [ordersModalOpen, setOrdersModalOpen] = useState(false);
+  const [selectedOrders, setSelectedOrders] = useState<Set<string>>(new Set());
+  const [bulkEditOpen, setBulkEditOpen] = useState(false);
+  const toggleOrder = (orderId: string) => setSelectedOrders(prev => {
+    const next = new Set(prev);
+    if (next.has(orderId)) next.delete(orderId); else next.add(orderId);
+    return next;
+  });
   const [creditBalance, setCreditBalance] = useState(0);
   const [creditTransactions, setCreditTransactions] = useState<CustomerCredit[]>([]);
   const [creditLoading, setCreditLoading] = useState(true);
@@ -460,6 +469,10 @@ export default function CustomerDetailPage() {
     ), 0)
     .toFixed(2);
 
+  const chosenOrders = customer.הזמנות.filter(o => selectedOrders.has(o.id));
+  const allOrdersChosen = customer.הזמנות.length > 0 && chosenOrders.length === customer.הזמנות.length;
+  const invoicedOrders = new Set(customer.חשבוניות.filter(i => isTaxDocument(i.סוג_מסמך)).map(i => i.הזמנה_id));
+
   const whatsappLink = customer.טלפון
     ? `https://wa.me/972${customer.טלפון.replace(/^0/, '').replace(/-/g, '')}`
     : null;
@@ -475,6 +488,14 @@ export default function CustomerDetailPage() {
     <>
     {ordersModalOpen && (
       <CustomerOrdersModal customer={customer} onClose={() => setOrdersModalOpen(false)} onIssued={reloadCustomer} />
+    )}
+    {bulkEditOpen && (
+      <BulkOrdersEditModal
+        orders={chosenOrders}
+        onClose={() => setBulkEditOpen(false)}
+        onSaved={reloadCustomer}
+        onDone={() => { setBulkEditOpen(false); setSelectedOrders(new Set()); }}
+      />
     )}
     <div className="max-w-6xl space-y-6">
 
@@ -922,11 +943,34 @@ export default function CustomerDetailPage() {
                 }
               />
             ) : (
+              <>
+              <div className="mb-2 flex min-h-[44px] flex-wrap items-center justify-between gap-2">
+                <p className="text-xs" style={{ color: '#8A7664' }}>
+                  {chosenOrders.length === 0
+                    ? 'אפשר לסמן כמה הזמנות ולעדכן את כולן יחד'
+                    : `נבחרו ${chosenOrders.length} הזמנות`}
+                </p>
+                {chosenOrders.length > 0 && (
+                  <div className="flex gap-2">
+                    <Button size="sm" onClick={() => setBulkEditOpen(true)}>עדכון מרוכז</Button>
+                    <Button size="sm" variant="outline" onClick={() => setSelectedOrders(new Set())}>ניקוי בחירה</Button>
+                  </div>
+                )}
+              </div>
               <div className="overflow-x-auto overflow-y-auto -mx-1" style={{ maxHeight: '420px' }}>
                 <table className="w-full border-collapse">
                   <thead style={{ position: 'sticky', top: 0, zIndex: 1 }}>
                     <tr style={{ borderBottom: '1px solid #F0EAE0', backgroundColor: '#fff' }}>
-                      {['מספר הזמנה', 'תאריך', 'סכום', 'סטטוס', ''].map(h => (
+                      <th className="w-10 px-2" style={{ backgroundColor: '#fff' }}>
+                        <label className="flex h-10 w-8 cursor-pointer items-center justify-center">
+                          <input
+                            type="checkbox" className="h-4 w-4 accent-[#8B5E34]" aria-label="בחירת כל ההזמנות"
+                            checked={allOrdersChosen}
+                            onChange={() => setSelectedOrders(allOrdersChosen ? new Set() : new Set(customer.הזמנות.map(o => o.id)))}
+                          />
+                        </label>
+                      </th>
+                      {['מספר הזמנה', 'תאריך', 'סכום', 'סטטוס', 'תשלום', 'חשבונית', ''].map(h => (
                         <th
                           key={h}
                           className="px-3 py-2.5 text-right text-xs font-medium uppercase tracking-wide"
@@ -947,6 +991,14 @@ export default function CustomerDetailPage() {
                         onMouseEnter={e => (e.currentTarget as HTMLTableRowElement).style.backgroundColor = '#FAF7F2'}
                         onMouseLeave={e => (e.currentTarget as HTMLTableRowElement).style.backgroundColor = ''}
                       >
+                        <td className="px-2" onClick={e => e.stopPropagation()}>
+                          <label className="flex h-10 w-8 cursor-pointer items-center justify-center">
+                            <input
+                              type="checkbox" className="h-4 w-4 accent-[#8B5E34]" aria-label={`בחירת הזמנה ${o.מספר_הזמנה}`}
+                              checked={selectedOrders.has(o.id)} onChange={() => toggleOrder(o.id)}
+                            />
+                          </label>
+                        </td>
                         <td className="px-3 py-3 font-mono text-xs font-semibold" style={{ color: '#8B5E34' }}>
                           {o.מספר_הזמנה}
                         </td>
@@ -970,6 +1022,13 @@ export default function CustomerDetailPage() {
                             ))}
                           </select>
                         </td>
+                        <td className="px-3 py-3 text-xs" style={{ color: '#5C4A38' }}>
+                          {o.סטטוס_תשלום}
+                          {o.אופן_תשלום && <span className="block" style={{ color: '#8A7664' }}>{o.אופן_תשלום}</span>}
+                        </td>
+                        <td className="px-3 py-3 text-xs" style={{ color: invoicedOrders.has(o.id) ? '#2D6648' : '#8A7664' }}>
+                          {invoicedOrders.has(o.id) ? 'יצאה' : 'לא יצאה'}
+                        </td>
                         <td className="px-3 py-3">
                           <span style={{ color: '#C6A77D' }}><IEye className="w-3.5 h-3.5" /></span>
                         </td>
@@ -978,6 +1037,7 @@ export default function CustomerDetailPage() {
                   </tbody>
                 </table>
               </div>
+              </>
             )}
           </Card>
         </div>
